@@ -37,16 +37,8 @@ def register_connection_events(sio):
     async def connect(sid, environ):
         # Connect event: نفحص banned IP/users قبل قبول الاتصال
         # Anti-Cheat: rate limit على connections من نفس IP
-        client_ip = "unknown"
-        try:
-            # استخراج IP الحقيقي (يدعم proxy headers)
-            forwarded = environ.get("HTTP_X_FORWARDED_FOR", "")
-            if forwarded:
-                client_ip = forwarded.split(",")[0].strip()
-            else:
-                client_ip = environ.get("REMOTE_ADDR", "unknown")
-        except Exception:
-            pass
+        from app.sockets.network_address import connection_address
+        client_ip = connection_address(environ)
 
         from app.core.anticheat import check_action_rate, report_violation, Severity
         # حد أقصى 10 connections/ثانية من نفس IP

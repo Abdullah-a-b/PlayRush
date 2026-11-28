@@ -161,6 +161,8 @@ def candidate_pairs(entries, blocked, friends, previous, now, strengths=None, ar
     """Rank eligible pairs by unlocked class, then by the older request."""
     import heapq
     from collections import Counter
+    from app.sockets.network_address import network_key
+    networks = [network_key(entry.get('ip')) for entry in entries]
     counts = Counter()
     def scored():
         for i, j in sampled_pairs(len(entries), now, arrival):
@@ -173,7 +175,7 @@ def candidate_pairs(entries, blocked, friends, previous, now, strengths=None, ar
             elapsed = now - oldest
             if pair in blocked or elapsed >= 30:
                 continue
-            same_net = first.get('ip') not in (None, 'unknown') and first['ip'] == second.get('ip')
+            same_net = networks[i] is None or networks[j] is None or networks[i] == networks[j]
             if pair in friends:
                 threshold = 20
             elif same_net:

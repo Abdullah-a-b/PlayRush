@@ -45,7 +45,7 @@ class WalletIntegration(unittest.TestCase):
         mids = []
         for i, mode in enumerate(modes):
             now = time.time()
-            entries = [dict(user_id=uid, time=now - (2 if j==0 else 1), ip=str(uid)) for j, uid in enumerate(ids)]
+            entries = [dict(user_id=uid, time=now - (2 if j==0 else 1), ip=f'2001:db8:{abs(uid):x}::1') for j, uid in enumerate(ids)]
             self.assertEqual(ranked_pairs(entries, mode)[0], (0, 1+i%2))
         for mode in modes:
             mid = uuid.uuid4().hex
@@ -250,7 +250,7 @@ else:
         from app.domains.games.core_manager import ranked_pairs
         from app.domains.games.models import ReviewedPairRestriction
         from app.domains.wallet.reward_service import save_match_sync
-        players = [dict(user_id=u,time=time.time()-6,ip=str(u)) for u in self.ids]
+        players = [dict(user_id=u,time=time.time()-6,ip=f'2001:db8:{u:x}::1') for u in self.ids]
         mid = uuid.uuid4().hex
         save_match_sync(*players, "bank", dict(match_id=mid))
         with self.db.begin() as db:
@@ -348,7 +348,7 @@ else:
         case=uuid.uuid4().hex
         async def exercise():
             client=redis.Redis.from_url(os.environ["PLAYRUSH_TEST_REDIS"],decode_responses=True)
-            entries=[dict(user_id=u,sid=case+str(u),name=str(u),avatar="",ip=str(u),time=time.time()) for u in self.ids]
+            entries=[dict(user_id=u,sid=case+str(u),name=str(u),avatar="",ip=f'2001:db8:{u:x}::1',time=time.time()) for u in self.ids]
             prefix=mm._MMQ+case
             for e in entries:
                 await client.set("pr:conn:"+e["sid"],"sender",ex=20)
@@ -383,7 +383,7 @@ else:
                 sid = mode+str(i)
                 uid = self.ids[0] if i==0 else self.ids[1] if i==199 else -i
                 row = dict(sid=sid,user_id=uid,time=time.time()-(3 if i==0 else 0),
-                           ip=str(uid),name=sid,avatar="",requestId=sid)
+                           ip=f'2001:db8:{abs(uid):x}::1',name=sid,avatar="",requestId=sid)
                 raw = json.dumps(row)
                 entries.append(raw)
                 pipe.rpush(queue,raw)

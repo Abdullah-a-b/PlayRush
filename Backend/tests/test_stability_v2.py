@@ -9,11 +9,20 @@ from app.domains.games.core_manager import candidate_pairs
 
 
 class QueueBoundaries(unittest.TestCase):
+    def test_shared_network_not_eligible_at_two_seconds(self):
+        for a,b in (("192.0.2.1:4567","::ffff:192.0.2.1"),
+                    ("[2001:db8:1::12]:2345","2001:db8:1::34"),
+                    (None,"192.0.2.1")):
+            entries=[dict(time=0,ip=a,user_id=1),dict(time=2,ip=b,user_id=2)]
+            for previous, threshold in ((set(),10),({(1,2)},15)):
+                self.assertFalse(candidate_pairs(entries,set(),set(),previous,2))
+                self.assertTrue(candidate_pairs(entries,set(),set(),previous,threshold))
+
     def test_older_wait_opens_class_but_never_bypasses_blocks(self):
         for threshold, shared_ip, previous, friends in [(0,False,False,False),(5,False,True,False),
                 (10,True,False,False),(15,True,True,False),(20,False,False,True)]:
-            a = dict(user_id=1,time=100,ip='x')
-            b = dict(user_id=2,time=100+threshold,ip='x' if shared_ip else 'y')
+            a = dict(user_id=1,time=100,ip='192.0.2.1')
+            b = dict(user_id=2,time=100+threshold,ip='192.0.2.1' if shared_ip else '192.0.2.2')
             args = ({(1,2)} if friends else set(), {(1,2)} if previous else set())
             self.assertEqual(candidate_pairs([a,b],set(),*args,b['time']),[(0,1)])
             if threshold:
@@ -26,7 +35,7 @@ class QueueBoundaries(unittest.TestCase):
         pairs = list(sampled_pairs(200, 99, 199))
         self.assertEqual(len(pairs), len(set(pairs)))
         self.assertTrue(all((i,199) in pairs for i in range(24)))
-        players = [dict(user_id=i,time=t,ip=str(i)) for i,t in ((1,100),(2,103))]
+        players = [dict(user_id=i,time=t,ip=f'192.0.2.{i+1}') for i,t in ((1,100),(2,103))]
         self.assertEqual(candidate_pairs(players,set(),set(),set(),103),[(0,1)])
 
     def test_failed_factory_does_not_publish_room(self):
@@ -52,7 +61,7 @@ class QueueBoundaries(unittest.TestCase):
             self.assertEqual(set(cm.rooms),before)
 
     def test_first_entry_does_not_hold_others(self):
-        entries=[dict(time=0,user_id=i,ip=str(i)) for i in (1,2,3)]
+        entries=[dict(time=0,user_id=i,ip=f'192.0.2.{i+1}') for i in (1,2,3)]
         self.assertEqual(candidate_pairs(entries,{(1,2),(1,3)},set(),set(),1),[(1,2)])
 
 
@@ -68,7 +77,7 @@ class ShadowPlayTests(unittest.TestCase):
                          "five_alternating_winners_with_repeated_surrenders")
 
     def test_new_players_can_match_immediately(self):
-        players = [dict(user_id=i, time=100, ip=str(i)) for i in (1, 2)]
+        players = [dict(user_id=i, time=100, ip=f'192.0.2.{i+1}') for i in (1, 2)]
         self.assertEqual(candidate_pairs(players, set(), set(), set(), 100), [(0, 1)])
 
 class MigratedQuizContent(unittest.TestCase):
