@@ -127,6 +127,8 @@ def alternatives(choices, i, j):
 
 def candidate_pairs(entries, blocked, friends, previous, now, strengths=None):
     """Rank eligible pairs by unlocked class, then by the older request."""
+    from app.sockets.network_address import network_key
+    networks = [network_key(entry.get('ip')) for entry in entries]
     eligible = []
     for i, first in enumerate(entries):
         for j in range(i + 1, len(entries)):
@@ -139,7 +141,8 @@ def candidate_pairs(entries, blocked, friends, previous, now, strengths=None):
             elapsed = now - oldest
             if pair in blocked or elapsed >= 30:
                 continue
-            same_net = first.get('ip') not in (None, 'unknown') and first['ip'] == second.get('ip')
+            left, right = networks[i], networks[j]
+            same_net = not left or not right or left == right or (":" in left) != (":" in right)
             if pair in friends:
                 threshold = 20
             elif same_net:
