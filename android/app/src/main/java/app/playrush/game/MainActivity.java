@@ -41,6 +41,7 @@ public class MainActivity extends BridgeActivity {
         networkHandler.removeCallbacks(notifyConnection);
         networkHandler.postDelayed(notifyConnection, 1000);
     }
+    private android.app.AlertDialog returnNotice;
     private boolean rankedBackgrounded;
     private android.view.View privacyCover;
 
@@ -64,9 +65,16 @@ public class MainActivity extends BridgeActivity {
             ((android.view.ViewGroup) privacyCover.getParent()).removeView(privacyCover);
             privacyCover = null;
         }
-        if (rankedBackgrounded && rankedWindow()) {
-            android.widget.Toast.makeText(this, "غادرت شاشة المباراة. استمر توقيت الجولة أثناء غيابك.",
-                android.widget.Toast.LENGTH_LONG).show();
+        if (rankedBackgrounded && rankedWindow() && (returnNotice == null || !returnNotice.isShowing())) {
+            android.app.AlertDialog notice = new android.app.AlertDialog.Builder(this)
+                .setTitle("العودة إلى المباراة")
+                .setMessage("غادرت شاشة المباراة. استمر توقيت الجولة أثناء غيابك.")
+                .setPositiveButton("متابعة اللعب", null)
+                .create();
+            notice.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            returnNotice = notice;
+            notice.setOnDismissListener(dialog -> returnNotice = null);
+            notice.show();
         }
         rankedBackgrounded = false;
         if (getBridge() != null) getBridge().getWebView().evaluateJavascript(
