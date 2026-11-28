@@ -163,7 +163,7 @@ from app.core.huroof_answers import check_answer, answer_letter, is_language_cod
 
 # Anti-Cheat (server-side validation)
 from app.core.anticheat import (
-    check_account_rate, check_human_reaction, check_payload_safety,
+    check_account_rate, match_reaction, check_payload_safety,
     validate_huroof_buzz, validate_huroof_answer,
     report_violation, is_temp_banned, Severity,
 )
@@ -708,9 +708,12 @@ def register_huroof_events(sio):
         # ANTI-CHEAT: human reaction time check
         question_shown_at = getattr(gs, 'question_shown_at', None)
         if question_shown_at:
-            reaction_issue = check_human_reaction(sid, question_shown_at)
+            version = getattr(gs, "state_version", 0)
+            reaction_issue = await match_reaction(sid, room, question_shown_at, version)
             if reaction_issue:
                 await report_violation(sid, sio, reaction_issue, severity=Severity.HIGH)
+            if (get_room_state(room_code) is not room or room.get("state") == "finished" or
+                    gs.stage not in allowed_stages or getattr(gs, "state_version", 0) != version):
                 return
 
         gs.buzzed_player = sid

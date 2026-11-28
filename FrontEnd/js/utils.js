@@ -499,8 +499,10 @@ function attachSessionExpiryHandler(socketInstance) {
     cover.textContent = 'ارجع إلى المباراة لعرض السؤال';
     cover.style.cssText='position:fixed;inset:0;z-index:2147483647;background:#101526;color:white;place-items:center;display:none';
     document.body.appendChild(cover);
-    const update = () => {cover.style.display=document.hidden || !document.hasFocus() ? 'grid':'none';};
-    for(const event of ['focus','blur','pr-native-focus'])window.addEventListener(event,update);
+    let nativeFocused = true;
+    const update = () => {cover.style.display=document.hidden || !nativeFocused || !document.hasFocus() ? 'grid':'none';};
+    window.addEventListener('pr-native-focus', event => { nativeFocused = event.detail === true; update(); });
+    for(const event of ['focus','blur','pr-native-resume','pageshow'])window.addEventListener(event,update);
     document.addEventListener('visibilitychange',update);
     update();
 })();

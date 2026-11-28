@@ -429,13 +429,13 @@ def save_to_db(questions, complete_groups=()):
             data = {**extra, "letter": q["letter"], "accepted_answers": sorted(aliases), "source": "auto_wikidata" if q.get("source_id") else "auto_curated", "source_id": sid, "active": True}
             # Bind approval to the precise wording and answer reviewed by the editor.
             source_changed = row is None or (row.question_text,row.correct_answer) != (q['question_text'],q['correct_answer'])
-            if q.get('source_id'):
-                review = rules.get(sid,{})
-                explicitly_reviewed = (review.get('ranked_approved') is True and
-                    review.get('question_text') == q['question_text'] and review.get('correct_answer') == q['correct_answer'])
-                data['ranked_approved'] = explicitly_reviewed or (not source_changed and extra.get('ranked_approved') is True)
-            else:
-                data['ranked_approved'] = True
+            review = rules.get(sid,{})
+            explicitly_reviewed = (review.get('ranked_approved') is True and
+                review.get('question_text') == q['question_text'] and review.get('correct_answer') == q['correct_answer'])
+            aliases_changed = sorted(extra.get("accepted_answers") or []) != data["accepted_answers"]
+            data['ranked_approved'] = (explicitly_reviewed and
+                (not aliases_changed or sorted(review.get("accepted_answers") or []) == data["accepted_answers"])) or (
+                not source_changed and not aliases_changed and extra.get('ranked_approved') is True)
             if source_changed or "content_version" not in extra:
                 data["content_version"] = int(extra.get("content_version", 0)) + 1
             if data["ranked_approved"] and (source_changed or not extra.get("approval_recorded_at")):

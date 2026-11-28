@@ -21,6 +21,36 @@ class QueueBoundaries(unittest.TestCase):
             self.assertEqual(candidate_pairs([a,b],{(1,2)},*args,b['time']),[])
             self.assertEqual(candidate_pairs([a,b],set(),*args,130),[])
 
+    def test_preferred_new_arrival_and_no_duplicate_candidates(self):
+        from app.domains.games.core_manager import sampled_pairs
+        pairs = list(sampled_pairs(200, 99, 199))
+        self.assertEqual(len(pairs), len(set(pairs)))
+        self.assertTrue(all((i,199) in pairs for i in range(24)))
+        players = [dict(user_id=i,time=t,ip=str(i)) for i,t in ((1,100),(2,103))]
+        self.assertEqual(candidate_pairs(players,set(),set(),set(),103),[(0,1)])
+
+    def test_failed_factory_does_not_publish_room(self):
+        from app.domains.games import core_manager as cm
+        players = [dict(user_id=i,sid=str(i),name=str(i),avatar="") for i in (1,2)]
+        with patch.object(cm,"_create_game_state",return_value=None), self.assertRaises(RuntimeError):
+            cm.create_match_room(*players,"bank","TESTFAIL")
+        self.assertNotIn("TESTFAIL",cm.rooms)
+
+    def test_local_persistence_failure_returns_both_original_requests(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from app.domains.games import core_manager as cm
+        players = [dict(user_id=i,sid=str(i),time=time.time(),name=str(i),avatar="",requestId=str(i))
+                   for i in (1,2)]
+        with patch.dict(cm.matchmaking_queue,bank=list(players)), patch.object(cm,"ranked_pairs",return_value=[(0,1)]), \
+             patch.object(cm,"_create_game_state",return_value=object()), \
+             patch.object(cm,"persist_reservation",new=AsyncMock(side_effect=RuntimeError("db offline"))):
+            before = set(cm.rooms)
+            with self.assertRaises(cm.MatchStartFailure) as failed:
+                asyncio.run(cm.check_queue_for_match("bank"))
+            self.assertEqual(list(failed.exception.players),players)
+            self.assertEqual(set(cm.rooms),before)
+
     def test_first_entry_does_not_hold_others(self):
         entries=[dict(time=0,user_id=i,ip=str(i)) for i in (1,2,3)]
         self.assertEqual(candidate_pairs(entries,{(1,2),(1,3)},set(),set(),1),[(1,2)])

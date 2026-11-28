@@ -7,7 +7,33 @@ from app.infrastructure.database import SessionLocal, register_models
 
 
 def main():
+    import argparse
+    from app.domains.games.models import ReviewedPairRestriction
+    from sqlalchemy.dialects.postgresql import insert
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--confirm-match")
+    parser.add_argument("--reviewer")
+    parser.add_argument("--reason")
+    parser.add_argument("--expires", help="UTC ISO 8601 with timezone")
+    args = parser.parse_args()
     register_models()
+    if args.confirm_match:
+        if not all((args.reviewer, args.reason, args.expires)):
+            parser.error("reviewer, reason and expiry are required")
+        expiry = datetime.fromisoformat(args.expires)
+        if expiry.tzinfo is None or expiry <= datetime.now(timezone.utc):
+            parser.error("expiry must be a future timezone-aware timestamp")
+        with SessionLocal.begin() as db:
+            evidence = db.get(ShadowOutcome, args.confirm_match)
+            review = db.get(MatchReview, args.confirm_match)
+            if not evidence or not review:
+                parser.error("review evidence not found")
+            fields = dict(evidence_match=review.match_id, reviewer=args.reviewer,
+                          reason=args.reason, expires_at=expiry.astimezone(timezone.utc).replace(tzinfo=None))
+            db.execute(insert(ReviewedPairRestriction).values(low_id=evidence.low_id,
+                high_id=evidence.high_id, **fields).on_conflict_do_update(
+                index_elements=["low_id","high_id"], set_=fields))
+        return
     end = datetime.now(timezone.utc).replace(tzinfo=None)
     with SessionLocal() as db:
         reviews = db.query(MatchReview).join(ShadowOutcome).filter(

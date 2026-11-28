@@ -1,10 +1,11 @@
+import logging
 import secrets
 import string
 import json
 import asyncio
 import time
 from app.domains.games.core_manager import (add_to_queue, remove_from_queue,
-                                    check_queue_for_match, ranked_pairs, alternatives,
+                                    check_queue_for_match, MatchStartFailure, ranked_pairs, alternatives,
                                     create_match_room)
 from app.domains.wallet.reward_service import get_clean_avatar
 from app.sockets.auth_helper import verify_socket_token
@@ -32,12 +33,13 @@ async def _redis_mm():
     return get_redis()
 
 
-async def _cluster_try_match(sio, r, game_mode):
+async def _cluster_try_match(sio, r, game_mode, newcomer=None):
     """يحاول مطابقة زوج صالح من الطابور العالمي (تحت قفل قصير)."""
     from app.core import cluster
     lease = secrets.token_hex(16)
     got_lock = await r.set(_MMQ_LOCK + game_mode, lease, nx=True, ex=10)
     if not got_lock:
+        await r.set(_MMQ + game_mode + ":wake", "1", ex=3)
         return
     try:
         key = _MMQ + game_mode
@@ -50,6 +52,10 @@ async def _cluster_try_match(sio, r, game_mode):
             await r.expire(cursor, 120)
             start = 64 + page * 64
             raw.extend(await r.lrange(key, start, start + 63))
+        newest = await r.lindex(key, -1)
+        newcomer = newcomer or newest
+        if newcomer and newcomer not in raw:
+            raw.append(newcomer)
         entries = []
         parsed = []
         for item in raw:
@@ -67,12 +73,24 @@ async def _cluster_try_match(sio, r, game_mode):
                 continue
             entries.append((item, e))
 
-        choices = await asyncio.to_thread(ranked_pairs, [entry for _,entry in entries], game_mode)
+        ranking_started = time.monotonic()
+        choices = await asyncio.to_thread(ranked_pairs, [entry for _,entry in entries], game_mode,
+                                          json.loads(newcomer)["sid"] if newcomer else None)
+        ranking_ms = (time.monotonic()-ranking_started)*1000
+        attempts = 0
+        deadline = time.monotonic() + .2
+        matched_count = 0
+        used = set()
         for i,j in choices:
+            if i in used or j in used:
+                continue
+            if matched_count and (matched_count >= 8 or time.monotonic() >= deadline):
+                break
             p1_item,p1 = entries[i]
             p2_item,p2 = entries[j]
             room_code = "".join(secrets.choice(string.ascii_uppercase+string.digits) for _ in range(6))
             active_keys = ["pr:mm_active:"+str(p["user_id"]) for p in (p1,p2)]
+            attempts += 1
             reserved = await r.eval("""
                 if redis.call('GET',KEYS[2]) ~= ARGV[1] then return 0 end
                 if redis.call('GET',KEYS[3]) ~= ARGV[4] or redis.call('GET',KEYS[4]) ~= ARGV[5] then return 0 end
@@ -129,7 +147,10 @@ async def _cluster_try_match(sio, r, game_mode):
                                 'players': players_list}, to=p['sid'])
             print(f" [matchmaking] تطابق عنقودي {room_code} "
                   f"(مالكها worker {cluster.WORKER_ID})")
-            return
+            used.update((i, j))
+            matched_count += 1
+        logging.getLogger(__name__).info("match_batch mode=%s sample=%d ranking_ms=%.2f attempted=%d matched=%d",
+                                         game_mode,len(entries),ranking_ms,attempts,matched_count)
     finally:
         try:
             await r.eval("if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0",1,_MMQ_LOCK+game_mode,lease)
@@ -152,7 +173,7 @@ async def _cluster_join_queue(sio, sid, entry, game_mode):
     if not inserted:
         return False, "أنت بالفعل في البحث"
     await search_started(sio, sid, entry)
-    await _cluster_try_match(sio, r, game_mode)
+    await _cluster_try_match(sio, r, game_mode, json.dumps(entry, ensure_ascii=False))
     return True, "تم الانضمام لطابور البحث"
 
 
@@ -219,7 +240,10 @@ def register_matchmaking_events(sio):
                     if not queue:
                         return
                     await local_match(mode)
-                await asyncio.sleep(1)
+                if clustered and await r.getdel(_MMQ + mode + ":wake"):
+                    await asyncio.sleep(.05)
+                else:
+                    await asyncio.sleep(1)
         finally:
             tasks.pop(mode,None)
 
@@ -298,7 +322,13 @@ def register_matchmaking_events(sio):
         await local_match(game_mode)
 
     async def local_match(game_mode):
-        match_found, room_code, matched_players, rp_data = await check_queue_for_match(game_mode)
+        try:
+            match_found, room_code, matched_players, rp_data = await check_queue_for_match(game_mode)
+        except MatchStartFailure as exc:
+            for player in exc.players:
+                await sio.emit("quick_play_error", {"requestId":player.get("requestId"),
+                    "msg":"تعذر إنشاء المباراة. يمكنك إعادة البحث."}, to=player["sid"])
+            return
 
         if match_found:
             # هذا الـ worker أنشأ الغرفة — نسجّله مالكاً (no-op بلا Redis)

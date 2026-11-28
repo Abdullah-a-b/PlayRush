@@ -39,6 +39,11 @@ def register(room, mid, reserved=False):
         other = db.query(PublicMatchLease.match_id).filter(PublicMatchLease.match_id != mid,
             PublicMatchLease.status.in_(("reserved", "active")),
             PublicMatchLease.first_uid.in_(uids) | PublicMatchLease.second_uid.in_(uids)).first()
+        if reserved:
+            from app.domains.games.models import ReviewedPairRestriction
+            restriction = db.get(ReviewedPairRestriction, tuple(uids))
+            if restriction and restriction.expires_at > db.query(func.timezone("UTC", func.clock_timestamp())).scalar():
+                raise RuntimeError("pair ineligible")
         if other:
             raise RuntimeError("account already matched")
         for uid in uids:
@@ -114,11 +119,13 @@ async def recovery_loop(sio):
     delay = 20
     while True:
         await asyncio.sleep(delay)
+        started = time.monotonic()
         try:
             mids = [r["settlement_id"] for r in list(rooms.values()) if r.get("settlement_id")
                     and r.get("type") == "public" and r.get("state") != "finished"]
             await asyncio.to_thread(maintain, mids)
-            for mid, code, a, b in await asyncio.to_thread(pending_notices):
+            notices = await asyncio.to_thread(pending_notices)
+            for mid, code, a, b in notices:
                 try:
                     client = get_redis()
                     if client is not None:
@@ -129,6 +136,8 @@ async def recovery_loop(sio):
                     await asyncio.to_thread(acknowledge_notice, mid)
                 except Exception:
                     logging.exception("تعذر إرسال إشعار الإلغاء %s", mid)
+            logging.getLogger(__name__).info("recovery duration_ms=%d pending_batch=%d",
+                (time.monotonic()-started)*1000,len(notices))
             last_successful_cycle = time.time()
             delay = 20
         except Exception:

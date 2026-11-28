@@ -133,6 +133,16 @@ class MatchReview(Base):
     signals = Column(Text, nullable=False, default="[]")
 
 
+class ReviewedPairRestriction(Base):
+    __tablename__ = "reviewed_pair_restrictions"
+    low_id = Column(Integer, primary_key=True)
+    high_id = Column(Integer, primary_key=True)
+    evidence_match = Column(String(64), ForeignKey("match_reviews.match_id"), nullable=False)
+    reviewer = Column(String(100), nullable=False)
+    reason = Column(Text, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+
+
 class StoreReceipt(Base):
     __tablename__ = "store_receipts"
     user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)

@@ -164,6 +164,34 @@ def check_human_reaction(sid: str, question_shown_at: float) -> Optional[str]:
     return None
 
 
+async def match_reaction(sid, room, shown_at, version):
+    uid = room.get("user_ids", {}).get(sid)
+    mid = room.get("settlement_id")
+    if not uid or not mid:
+        return check_human_reaction(sid, shown_at)
+    elapsed = (time.time() - shown_at) * 1000
+    from app.infrastructure.redis_client import get_redis
+    client = get_redis()
+    if client is None:
+        return check_human_reaction(str(uid), shown_at)
+    key = f"pr:reaction:{{{uid}:{mid}}}"
+    try:
+        samples = await client.eval("""
+            if not redis.call('SET',KEYS[2],'1','EX',900,'NX') then return {} end
+            redis.call('LPUSH',KEYS[1],ARGV[1])
+            redis.call('LTRIM',KEYS[1],0,19)
+            redis.call('EXPIRE',KEYS[1],900)
+            return redis.call('LRANGE',KEYS[1],0,19)
+        """, 2, key, f"{key}:{version}:{shown_at}", str(elapsed))
+    except Exception:
+        return check_human_reaction(str(uid), shown_at)
+    if samples and elapsed < HUMAN_MIN_REACTION_MS:
+        return "superhuman_reaction:signal"
+    if len(samples) >= 10 and statistics.stdev(map(float,samples)) < 5:
+        return "bot_pattern:low_variance"
+    return None
+
+
 def check_token_ip_sharing(token_hash: str, current_ip: str) -> Optional[str]:
     """
     يكشف token usage من IPs متعددة (account sharing or stolen token).

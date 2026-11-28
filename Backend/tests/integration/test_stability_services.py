@@ -195,6 +195,72 @@ else:
             self.assertEqual(last_result(room["code"], self.ids[0])["status"], "settled" if settled else "cancelled")
             self.assertEqual(get_quantity(self.ids[0], "test_recovery"), before-int(settled))
 
+    def test_recovery_and_settlement_race_at_expiry(self):
+        from threading import Barrier
+        from datetime import datetime, timedelta
+        from app.domains.games.match_recovery import register, maintain, last_result, GRACE
+        from app.domains.games.models import PublicMatchLease, PairSettlement, ActiveMatchMember
+        from app.domains.wallet.reward_service import save_match_sync
+        players = [dict(user_id=u) for u in self.ids]
+        for mode in ("bank", "career", "knowledge", "whoami", "huroof"):
+            mid = uuid.uuid4().hex
+            room = dict(code=mid[:10], players=players)
+            register(room, mid)
+            with self.db.begin() as db:
+                db.get(PublicMatchLease, mid).heartbeat = datetime.utcnow()-timedelta(seconds=GRACE)
+            barrier = Barrier(2)
+            def finish():
+                barrier.wait(5)
+                save_match_sync(*players, mode, dict(match_id=mid))
+            def recover():
+                barrier.wait(5)
+                maintain([])
+            with ThreadPoolExecutor(2) as pool:
+                futures = [pool.submit(f) for f in (finish, recover)]
+                for future in futures:
+                    future.result(10)
+            # A locked row is intentionally deferred to the following recovery cycle.
+            maintain([])
+            self.assertEqual(last_result(room["code"], self.ids[0])["status"], "cancelled")
+            with self.db() as db:
+                self.assertIsNone(db.get(PairSettlement, mid))
+                self.assertIsNone(db.get(ActiveMatchMember, self.ids[0]))
+
+    def test_all_modes_settle_each_outcome_once(self):
+        from app.domains.wallet.reward_service import save_match_sync
+        from app.domains.games.match_recovery import register, last_result
+        from app.domains.games.models import MatchSettlement, ShadowOutcome
+        players = [dict(user_id=u) for u in self.ids]
+        for mode in ("bank", "career", "knowledge", "whoami", "huroof"):
+            for outcome in ("win", "draw", "surrender"):
+                mid = uuid.uuid4().hex
+                room = dict(code=mid[:10], players=players)
+                register(room, mid)
+                args = dict(match_id=mid,draw=outcome=="draw",reason=outcome)
+                for _ in range(2):
+                    save_match_sync(*players,mode,args)
+                self.assertEqual(last_result(room["code"],self.ids[0])["result"],
+                                 "draw" if outcome=="draw" else "win")
+                with self.db() as db:
+                    self.assertEqual(db.query(MatchSettlement).filter_by(match_id=mid).count(),1)
+                    self.assertEqual(db.get(ShadowOutcome,mid).surrendered,outcome=="surrender")
+
+    def test_reviewed_pair_expires(self):
+        from datetime import datetime, timedelta
+        from app.domains.games.core_manager import ranked_pairs
+        from app.domains.games.models import ReviewedPairRestriction
+        from app.domains.wallet.reward_service import save_match_sync
+        players = [dict(user_id=u,time=time.time()-6,ip=str(u)) for u in self.ids]
+        mid = uuid.uuid4().hex
+        save_match_sync(*players, "bank", dict(match_id=mid))
+        with self.db.begin() as db:
+            db.add(ReviewedPairRestriction(low_id=min(self.ids),high_id=max(self.ids),
+                evidence_match=mid,reviewer="test",reason="confirmed",expires_at=datetime.utcnow()+timedelta(days=1)))
+        self.assertFalse(ranked_pairs(players, "career"))
+        with self.db.begin() as db:
+            db.get(ReviewedPairRestriction,tuple(sorted(self.ids))).expires_at=datetime.utcnow()
+        self.assertTrue(ranked_pairs(players, "career"))
+
     def test_concurrent_reservations_share_at_most_one_member(self):
         from threading import Barrier
         from app.domains.games.match_recovery import register
@@ -297,6 +363,70 @@ else:
             self.assertEqual(socket.emit.await_count,2)
             self.assertEqual(await client.llen(prefix),0)
             self.assertEqual(await client.get("pr:mm_active:"+str(self.ids[0])),await client.get("pr:mm_active:"+str(self.ids[1])))
+            await client.aclose()
+        asyncio.run(exercise())
+
+    @unittest.skipUnless(os.environ.get("PLAYRUSH_TEST_REDIS"),"dedicated Redis required")
+    def test_new_arrival_after_lock_contention_in_long_queue(self):
+        import asyncio, json
+        from unittest.mock import AsyncMock
+        import redis.asyncio as redis
+        from app.domains.games.sockets import matchmaking as mm
+        from app.domains.games import core_manager as cm
+        mode = uuid.uuid4().hex
+        async def exercise():
+            client = redis.Redis.from_url(os.environ["PLAYRUSH_TEST_REDIS"],decode_responses=True)
+            queue = mm._MMQ+mode
+            entries = []
+            pipe = client.pipeline()
+            for i in range(200):
+                sid = mode+str(i)
+                uid = self.ids[0] if i==0 else self.ids[1] if i==199 else -i
+                row = dict(sid=sid,user_id=uid,time=time.time()-(3 if i==0 else 0),
+                           ip=str(uid),name=sid,avatar="",requestId=sid)
+                raw = json.dumps(row)
+                entries.append(raw)
+                pipe.rpush(queue,raw)
+                pipe.set("pr:conn:"+sid,"test",ex=30)
+                pipe.set(mm._MMQ_UID+str(uid),sid,ex=30)
+            await pipe.execute()
+            sock = AsyncMock()
+            lock = mm._MMQ_LOCK+mode
+            await client.set(lock,"busy",ex=10)
+            await mm._cluster_try_match(sock,client,mode,entries[-1])
+            self.assertTrue(await client.exists(queue+":wake"))
+            sock.emit.assert_not_awaited()
+            await client.delete(lock)
+            # Only the oldest and newest have real, eligible database accounts.
+            with patch.object(mm,"create_match_room",side_effect=lambda a,b,m,c:(c,[a,b],{})):
+                await mm._cluster_try_match(sock,client,mode)
+            self.assertEqual(sock.emit.await_count,2)
+            self.assertEqual(await client.llen(queue),198)
+            await client.delete(queue)
+            await client.aclose()
+        asyncio.run(exercise())
+
+    @unittest.skipUnless(os.environ.get("PLAYRUSH_TEST_REDIS"),"dedicated Redis required")
+    def test_reaction_window_survives_reconnect_and_store_failure(self):
+        import asyncio
+        import redis.asyncio as redis
+        from unittest.mock import AsyncMock
+        from app.core.anticheat import match_reaction
+        uid = self.ids[0]
+        mid = uuid.uuid4().hex
+        room = dict(user_ids={"before":uid,"after":uid},settlement_id=mid)
+        async def exercise():
+            client = redis.Redis.from_url(os.environ["PLAYRUSH_TEST_REDIS"],decode_responses=True)
+            with patch("app.infrastructure.redis_client.get_redis",return_value=client):
+                shown = time.time()-.5
+                await match_reaction("before",room,shown,1)
+                await match_reaction("after",room,shown,1)
+                await match_reaction("after",room,shown,2)
+                self.assertEqual(await client.llen(f"pr:reaction:{{{uid}:{mid}}}"),2)
+            broken = AsyncMock()
+            broken.eval.side_effect = ConnectionError()
+            with patch("app.infrastructure.redis_client.get_redis",return_value=broken):
+                self.assertIsNone(await match_reaction("after",room,time.time()-.5,3))
             await client.aclose()
         asyncio.run(exercise())
 
