@@ -12,7 +12,7 @@ class QueueBoundaries(unittest.TestCase):
     def test_shared_network_not_eligible_at_two_seconds(self):
         for a,b in (("192.0.2.1:4567","::ffff:192.0.2.1"),
                     ("[2001:db8:1::12]:2345","2001:db8:1::34"),
-                    (None,"192.0.2.1")):
+                    ("192.0.2.1","2001:db8:1::34"), (None,"192.0.2.1")):
             entries=[dict(time=0,ip=a,user_id=1),dict(time=2,ip=b,user_id=2)]
             for previous, threshold in ((set(),10),({(1,2)},15)):
                 self.assertFalse(candidate_pairs(entries,set(),set(),previous,2))

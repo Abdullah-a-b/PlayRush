@@ -40,10 +40,17 @@ def register(room, mid, reserved=False):
             PublicMatchLease.status.in_(("reserved", "active")),
             PublicMatchLease.first_uid.in_(uids) | PublicMatchLease.second_uid.in_(uids)).first()
         if reserved:
-            from app.domains.games.models import ReviewedPairRestriction
-            restriction = db.get(ReviewedPairRestriction, tuple(uids))
-            if restriction and restriction.expires_at > db.query(func.timezone("UTC", func.clock_timestamp())).scalar():
-                raise RuntimeError("pair ineligible")
+            from app.domains.games.core_manager import eligible_accounts, eligible_stage, pair_relations
+            from app.sockets.network_address import network_key
+            pair = tuple(uids)
+            if eligible_accounts(db, uids) != set(uids):
+                raise RuntimeError("account ineligible")
+            blocked, friends, previous = pair_relations(db, [uids[0]], [uids[1]])
+            now = db.query(func.extract("epoch", func.clock_timestamp())).scalar()
+            elapsed = float(now) - min(a["time"], b["time"])
+            if eligible_stage(network_key(a.get("ip")), network_key(b.get("ip")), elapsed,
+                              pair in blocked, pair in friends, pair in previous) is None:
+                raise RuntimeError("pair ineligible at reservation")
         if other:
             raise RuntimeError("account already matched")
         for uid in uids:

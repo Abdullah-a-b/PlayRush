@@ -144,7 +144,7 @@ else:
         from app.domains.games.match_recovery import register, maintain, last_result
         from app.domains.games.models import PublicMatchLease
         mid = uuid.uuid4().hex
-        room = dict(code=mid[:10], players=[dict(user_id=uid) for uid in self.ids])
+        room = dict(code=mid[:10], players=[dict(user_id=uid,time=time.time()-16) for uid in self.ids])
         register(room, mid, reserved=True)
         with self.db.begin() as db:
             row = db.get(PublicMatchLease, mid)
@@ -245,6 +245,24 @@ else:
                     self.assertEqual(db.query(MatchSettlement).filter_by(match_id=mid).count(),1)
                     self.assertEqual(db.get(ShadowOutcome,mid).surrendered,outcome=="surrender")
 
+    def test_reservation_rechecks_history_after_candidate_selection(self):
+        from app.domains.games.core_manager import ranked_pairs
+        from app.domains.games.match_recovery import register
+        from app.domains.games.models import PublicMatchLease, ActiveMatchMember
+        from app.domains.wallet.reward_service import save_match_sync
+        players = [dict(user_id=u,time=time.time()-11,ip="192.0.2.1") for u in self.ids]
+        self.assertTrue(ranked_pairs(players, "career"))
+        save_match_sync(*players, "bank", dict(match_id=uuid.uuid4().hex))
+        mid = uuid.uuid4().hex
+        room = dict(code=mid[:10],players=players)
+        with self.assertRaisesRegex(RuntimeError,"ineligible at reservation"):
+            register(room, mid, reserved=True)
+        with self.db() as db:
+            self.assertIsNone(db.get(PublicMatchLease, mid))
+            self.assertIsNone(db.get(ActiveMatchMember,self.ids[0]))
+        players[0]["time"] = time.time()-16
+        register(room, mid, reserved=True)
+
     def test_reviewed_pair_expires(self):
         from datetime import datetime, timedelta
         from app.domains.games.core_manager import ranked_pairs
@@ -276,7 +294,7 @@ else:
             mid = uuid.uuid4().hex
             barrier.wait(5)
             try:
-                register(dict(code=mid[:8], players=[dict(user_id=u) for u in (self.ids[0],opponent)]), mid, True)
+                register(dict(code=mid[:8], players=[dict(user_id=u,time=time.time()-16) for u in (self.ids[0],opponent)]), mid, True)
             except RuntimeError:
                 return None
             return mid

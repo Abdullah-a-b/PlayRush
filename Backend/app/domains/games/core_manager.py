@@ -157,6 +157,55 @@ def sampled_pairs(size, now, arrival=None):
                 yield pair
 
 
+def eligible_stage(first_net, second_net, elapsed, blocked, friends, previous):
+    """Return the unlocked class, or None when this pair must keep waiting."""
+    if blocked or not 0 <= elapsed < 30:
+        return None
+    if friends:
+        threshold = 20
+    elif (not first_net or not second_net or first_net == second_net
+          or (":" in first_net) != (":" in second_net)):
+        # IPv4 وIPv6 قد يخرجان من الموجّه نفسه.
+        threshold = 15 if previous else 10
+    else:
+        threshold = 5 if previous else 0
+    return threshold if elapsed >= threshold else None
+
+
+def eligible_accounts(db, ids):
+    from app.domains.users.models import User
+    from app.domains.games.models import FairPlayAccount
+    from sqlalchemy import func
+    return set(row[0] for row in db.query(User.id).outerjoin(FairPlayAccount, FairPlayAccount.user_id==User.id)
+        .filter(User.id.in_(ids),User.is_banned.is_(False),User.is_verified.is_(True),
+                (FairPlayAccount.suspended_until.is_(None)) | (FairPlayAccount.suspended_until<=func.timezone("UTC", func.clock_timestamp()))))
+
+
+def pair_relations(db, lows, highs):
+    from sqlalchemy import text
+    query = text("""
+        SELECT p.lo, p.hi, f.status, r.status, v.low_id, EXISTS (
+            SELECT 1 FROM pair_settlements h WHERE h.low_id=p.lo AND h.high_id=p.hi)
+        FROM unnest(CAST(:lo AS integer[]), CAST(:hi AS integer[])) AS p(lo,hi)
+        LEFT JOIN friendships f ON f.user_id=p.lo AND f.friend_id=p.hi
+        LEFT JOIN friendships r ON r.user_id=p.hi AND r.friend_id=p.lo
+        LEFT JOIN reviewed_pair_restrictions v ON v.low_id=p.lo AND v.high_id=p.hi
+            AND v.expires_at > timezone('UTC', now())
+        WHERE v.low_id IS NOT NULL OR f.status IN ('accepted','blocked') OR r.status IN ('accepted','blocked')
+           OR EXISTS (SELECT 1 FROM pair_settlements h WHERE h.low_id=p.lo AND h.high_id=p.hi)
+    """)
+    blocked, friends, previous = set(), set(), set()
+    for low, high, forward, reverse, restricted, played in db.execute(query, {'lo': lows, 'hi': highs}):
+        pair = (low, high)
+        if restricted is not None or 'blocked' in (forward, reverse):
+            blocked.add(pair)
+        elif 'accepted' in (forward, reverse):
+            friends.add(pair)
+        if played:
+            previous.add(pair)
+    return blocked, friends, previous
+
+
 def candidate_pairs(entries, blocked, friends, previous, now, strengths=None, arrival=None):
     """Rank eligible pairs by unlocked class, then by the older request."""
     import heapq
@@ -172,17 +221,9 @@ def candidate_pairs(entries, blocked, friends, previous, now, strengths=None, ar
                 continue
             pair = tuple(sorted(ids))
             oldest = min(first['time'], second['time'])
-            elapsed = now - oldest
-            if pair in blocked or elapsed >= 30:
-                continue
-            same_net = networks[i] is None or networks[j] is None or networks[i] == networks[j]
-            if pair in friends:
-                threshold = 20
-            elif same_net:
-                threshold = 15 if pair in previous else 10
-            else:
-                threshold = 5 if pair in previous else 0
-            if elapsed >= threshold:
+            threshold = eligible_stage(networks[i], networks[j], now - oldest,
+                                       pair in blocked, pair in friends, pair in previous)
+            if threshold is not None:
                 gap = abs(strengths.get(ids[0], .5) - strengths.get(ids[1], .5)) if strengths else 0
                 counts[i] += 1
                 counts[j] += 1
@@ -195,18 +236,13 @@ def candidate_pairs(entries, blocked, friends, previous, now, strengths=None, ar
 def ranked_pairs(entries, game_mode, newcomer_sid=None):
     if len(entries) < 2:
         return []
-    from sqlalchemy import text
     from app.domains.users import friends as social
     from app.infrastructure.database import SessionLocal
     ids = list({p['user_id'] for p in entries if p.get('user_id')})
     social._init()
     with SessionLocal() as db:
-        from app.domains.users.models import GameStat, User
-        from app.domains.games.models import FairPlayAccount
-        from datetime import datetime
-        allowed = set(row[0] for row in db.query(User.id).outerjoin(FairPlayAccount, FairPlayAccount.user_id==User.id)
-            .filter(User.id.in_(ids),User.is_banned.is_(False),User.is_verified.is_(True),
-                    (FairPlayAccount.suspended_until.is_(None)) | (FairPlayAccount.suspended_until<=datetime.utcnow())))
+        from app.domains.users.models import GameStat
+        allowed = eligible_accounts(db, ids)
         indices = sorted((i for i, entry in enumerate(entries) if entry.get('user_id') in allowed),
                          key=lambda i: entries[i]['time'])
         eligible = [entries[i] for i in indices]
@@ -217,26 +253,7 @@ def ranked_pairs(entries, game_mode, newcomer_sid=None):
             low, high = sorted((eligible[i]['user_id'], eligible[j]['user_id']))
             lows.append(low)
             highs.append(high)
-        query = text("""
-            SELECT p.lo, p.hi, f.status, r.status, v.low_id, EXISTS (
-                SELECT 1 FROM pair_settlements h WHERE h.low_id=p.lo AND h.high_id=p.hi)
-            FROM unnest(CAST(:lo AS integer[]), CAST(:hi AS integer[])) AS p(lo,hi)
-            LEFT JOIN friendships f ON f.user_id=p.lo AND f.friend_id=p.hi
-            LEFT JOIN friendships r ON r.user_id=p.hi AND r.friend_id=p.lo
-            LEFT JOIN reviewed_pair_restrictions v ON v.low_id=p.lo AND v.high_id=p.hi
-                AND v.expires_at > timezone('UTC', now())
-            WHERE v.low_id IS NOT NULL OR f.status IN ('accepted','blocked') OR r.status IN ('accepted','blocked')
-               OR EXISTS (SELECT 1 FROM pair_settlements h WHERE h.low_id=p.lo AND h.high_id=p.hi)
-        """)
-        blocked, friends, previous = set(), set(), set()
-        for low, high, forward, reverse, restricted, played in db.execute(query, {'lo': lows, 'hi': highs}):
-            pair = (low, high)
-            if restricted is not None or 'blocked' in (forward, reverse):
-                blocked.add(pair)
-            elif 'accepted' in (forward, reverse):
-                friends.add(pair)
-            if played:
-                previous.add(pair)
+        blocked, friends, previous = pair_relations(db, lows, highs)
         strengths = {uid: estimated_strength(w or 0, l or 0, game_mode)
                      for uid, w, l in db.query(GameStat.user_id, GameStat.wins, GameStat.losses)
                      .filter(GameStat.user_id.in_(ids), GameStat.game_mode == game_mode)}
