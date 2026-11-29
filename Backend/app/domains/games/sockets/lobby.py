@@ -961,7 +961,7 @@ def register_lobby_events(sio):
 
         # غرفة ودية مُهيّأة كاملة: state=starting + game_state + user_ids
         # (هذا ما كان ناقصاً: بدونه لا يبدأ البورد، ويُعامل كأنه غير جاهز)
-        rooms[room_code] = {
+        room = {
             'code': room_code,
             'type': 'friendly',          # يضمن صفر تصنيف/مكافآت
             'game_mode': game_mode,
@@ -982,6 +982,11 @@ def register_lobby_events(sio):
             ),
             'user_ids': {inviter_sid: inviter_id, sid: uid},
         }
+        if room['game_state'] is None:
+            for target in (sid, inviter_sid):
+                await sio.emit('play_invite_result', {'ok': False, 'msg': 'تعذر إنشاء المباراة'}, to=target)
+            return
+        rooms[room_code] = room
         # ملاحظة: لا نستدعي record_matchup للمباريات الودية (لا تدخل مكافحة التواطؤ)
 
         # نُدخل الـ socket للطرفين في غرفة Socket.IO

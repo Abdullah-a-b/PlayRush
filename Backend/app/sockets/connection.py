@@ -60,6 +60,8 @@ def register_connection_events(sio):
         # تنظيف خريطة الـ IP
         from app.sockets.state import sid_ip_map
         sid_ip_map.pop(sid, None)
+        from app.domains.games.core_manager import remove_from_queue
+        remove_from_queue(sid)
         # عنقود: إلغاء تسجيل الاتصال (no-op بلا Redis)
         from app.core import cluster
         await cluster.unregister_conn(sid)

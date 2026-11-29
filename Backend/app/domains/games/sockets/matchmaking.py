@@ -291,9 +291,9 @@ def register_matchmaking_events(sio):
             if member is None:
                 continue
             await sio.emit('match_found', {
-                'requestId': str(data.get('requestId') or '')[:64] or None, 'room_code': code,
+                'requestId': request_id, 'room_code': code,
                 'gameMode': room['game_mode'], 'role': member.get('role', 'guest'),
-                'friendly': room.get('type') == 'private',
+                'friendly': room.get('type') in ('private', 'friendly'),
                 'players': [{k: p.get(k) for k in ('name', 'avatar', 'color')} for p in players],
             }, to=sid)
             return
