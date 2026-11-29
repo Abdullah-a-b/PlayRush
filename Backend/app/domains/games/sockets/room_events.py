@@ -367,16 +367,18 @@ def register_room_events(sio):
                             'hexIndex': gs.active_hex['index'],
                             'letter': gs.active_hex['letter']
                         }, to=sid)
+                        from math import ceil
                         from app.domains.games.huroof.events import public_question_payload
                         await sio.emit('huroof_new_question', {
                             'questionData': public_question_payload(gs.current_question),
                             'round': 'r1',
-                            'timer': max(0, (gs.active_timer or {}).get('ends_at', time.time()) - time.time())
+                            'timer': max(0, ceil((gs.active_timer or {}).get('ends_at', 0) - time.time()))
                         }, to=sid)
 
                     if gs.stage.startswith('answer_') and gs.buzzed_player == sid:
                         import time as _clock
-                        remaining = max(0, (gs.active_timer or {}).get('ends_at', _clock.time()) - _clock.time())
+                        from math import ceil
+                        remaining = max(0, ceil((gs.active_timer or {}).get('ends_at', 0) - _clock.time()))
                         await sio.emit('huroof_chance_transfer', {'to_sid':sid, 'timer':remaining, 'round':gs.stage.replace('answer_', '')}, to=sid)
 
             elif reconnect_game_mode == 'career' and gs:

@@ -218,6 +218,23 @@ def register_matchmaking_events(sio):
             await sio.emit('quick_play_error', {'msg': leaver_ban['msg']}, to=sid)
             return
 
+        # قد يفوت الهاتف إشعار التطابق أثناء انتقال التطبيق إلى الخلفية.
+        from app.domains.games.core_manager import rooms
+        for code, room in rooms.items():
+            if room.get('state') not in ('starting', 'playing'):
+                continue
+            players = room.get('players', [])
+            member = next((p for p in players if p.get('user_id') == user_id), None)
+            if member is None:
+                continue
+            await sio.emit('match_found', {
+                'requestId': str(data.get('requestId') or '')[:64] or None, 'room_code': code,
+                'gameMode': room['game_mode'], 'role': member.get('role', 'guest'),
+                'friendly': room.get('type') == 'private',
+                'players': [{k: p.get(k) for k in ('name', 'avatar', 'color')} for p in players],
+            }, to=sid)
+            return
+
         success, msg = add_to_queue(sid, player_name, avatar, game_mode,
                                      token=token, user_id=user_id, ip=client_ip)
         print(f" [matchmaking] uid={user_id} دخل الطابور؟ {success} | {msg}")
