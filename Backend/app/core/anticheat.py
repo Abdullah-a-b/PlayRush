@@ -20,7 +20,7 @@ import time
 import asyncio
 import statistics
 import logging
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from typing import Optional
 from datetime import datetime, timedelta
 
@@ -46,7 +46,8 @@ MAX_IPS_PER_TOKEN_PER_HOUR = 3  # token من 3 IPs مختلفة في ساعة = 
 # ==========================================
 
 # {sid: deque of timestamps for each event type}
-event_timeline: dict = defaultdict(lambda: defaultdict(lambda: deque(maxlen=100)))
+event_timeline = OrderedDict()
+_last_rate_warning = float("-inf")
 
 # {token: {ip: last_seen_ts}}
 token_ip_history: dict = defaultdict(dict)
@@ -81,6 +82,11 @@ def check_action_rate(sid: str, event_type: str, max_per_second: int = MAX_EVENT
     يرجع None لو طبيعي، أو reason string لو spam.
     """
     now = time.time()
+    if sid not in event_timeline:
+        if len(event_timeline) >= 8192:
+            event_timeline.popitem(last=False)
+        event_timeline[sid] = defaultdict(lambda: deque(maxlen=128))
+    event_timeline.move_to_end(sid)
     timeline = event_timeline[sid][event_type]
     timeline.append(now)
 
@@ -91,6 +97,47 @@ def check_action_rate(sid: str, event_type: str, max_per_second: int = MAX_EVENT
     if recent > max_per_second:
         return f"spam_detected:{event_type}={recent}/s"
     return None
+
+
+async def check_account_rate(sid, event_type, max_per_second, room=None):
+    from app.sockets.state import connected_players
+    from app.infrastructure.redis_client import get_redis
+    from uuid import uuid4
+    uid = (room or {}).get("user_ids", {}).get(sid) or connected_players.get(sid, {}).get("user_id")
+    client = get_redis()
+    if not uid or client is None:
+        return check_action_rate(str(uid) if uid else sid, event_type, max_per_second)
+    try:
+        count = await client.eval("""
+            local t=redis.call('TIME')
+            local ms=t[1]*1000+math.floor(t[2]/1000)
+            redis.call('ZREMRANGEBYSCORE',KEYS[1],'-inf',ms-1000)
+            redis.call('ZADD',KEYS[1],ms,ARGV[1])
+            redis.call('PEXPIRE',KEYS[1],2000)
+            local count=redis.call('ZCARD',KEYS[1])
+            if count>128 then redis.call('ZREMRANGEBYRANK',KEYS[1],0,count-129) end
+            return count
+        """, 1, f"pr:rate:{uid}:{event_type}", uuid4().hex)
+    except Exception:
+        global _last_rate_warning
+        now = time.monotonic()
+        if now - _last_rate_warning >= 60:
+            logger.warning("تعذر فحص المعدل الموزع؛ يعمل الفحص المحلي")
+            _last_rate_warning = now
+        return check_action_rate(str(uid), event_type, max_per_second)
+    if count > max_per_second:
+        return f"spam_detected:{event_type}={count}/s"
+    return None
+
+
+def account_is_suspended(uid):
+    from app.infrastructure.database import SessionLocal
+    from app.domains.users.models import User
+    from app.domains.games.models import FairPlayAccount
+    with SessionLocal() as db:
+        row = db.query(User.is_banned, FairPlayAccount.suspended_until).outerjoin(
+            FairPlayAccount, FairPlayAccount.user_id == User.id).filter(User.id == uid).one_or_none()
+        return row is None or bool(row[0] or (row[1] and row[1] > datetime.utcnow()))
 
 
 def check_human_reaction(sid: str, question_shown_at: float) -> Optional[str]:
@@ -114,6 +161,34 @@ def check_human_reaction(sid: str, question_shown_at: float) -> Optional[str]:
         if std < 5:  # 5ms variance = إنسان مستحيل
             return f"bot_pattern:zero_variance(std={std:.2f}ms)"
 
+    return None
+
+
+async def match_reaction(sid, room, shown_at, version):
+    uid = room.get("user_ids", {}).get(sid)
+    mid = room.get("settlement_id")
+    if not uid or not mid:
+        return check_human_reaction(sid, shown_at)
+    elapsed = (time.time() - shown_at) * 1000
+    from app.infrastructure.redis_client import get_redis
+    client = get_redis()
+    if client is None:
+        return check_human_reaction(str(uid), shown_at)
+    key = f"pr:reaction:{{{uid}:{mid}}}"
+    try:
+        samples = await client.eval("""
+            if not redis.call('SET',KEYS[2],'1','EX',900,'NX') then return {} end
+            redis.call('LPUSH',KEYS[1],ARGV[1])
+            redis.call('LTRIM',KEYS[1],0,19)
+            redis.call('EXPIRE',KEYS[1],900)
+            return redis.call('LRANGE',KEYS[1],0,19)
+        """, 2, key, f"{key}:{version}:{shown_at}", str(elapsed))
+    except Exception:
+        return check_human_reaction(str(uid), shown_at)
+    if samples and elapsed < HUMAN_MIN_REACTION_MS:
+        return "superhuman_reaction:signal"
+    if len(samples) >= 10 and statistics.stdev(map(float,samples)) < 5:
+        return "bot_pattern:low_variance"
     return None
 
 

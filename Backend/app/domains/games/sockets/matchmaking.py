@@ -1,10 +1,11 @@
+import logging
 import secrets
 import string
 import json
 import asyncio
 import time
 from app.domains.games.core_manager import (add_to_queue, remove_from_queue,
-                                    check_queue_for_match, ranked_pairs, alternatives,
+                                    check_queue_for_match, MatchStartFailure, ranked_pairs, alternatives,
                                     create_match_room)
 from app.domains.wallet.reward_service import get_clean_avatar
 from app.sockets.auth_helper import verify_socket_token
@@ -32,16 +33,31 @@ async def _redis_mm():
     return get_redis()
 
 
-async def _cluster_try_match(sio, r, game_mode):
+async def _cluster_try_match(sio, r, game_mode, newcomer=None):
     """يحاول مطابقة زوج صالح من الطابور العالمي (تحت قفل قصير)."""
     from app.core import cluster
     lease = secrets.token_hex(16)
     got_lock = await r.set(_MMQ_LOCK + game_mode, lease, nx=True, ex=10)
     if not got_lock:
+        await r.set(_MMQ + game_mode + ":wake", "1", ex=3)
         return
     try:
-        raw = await r.lrange(_MMQ + game_mode, 0, -1)
+        key = _MMQ + game_mode
+        size = await r.llen(key)
+        raw = await r.lrange(key, 0, 63)
+        if size > 64:
+            # Retain the oldest requests and rotate through the remainder.
+            cursor = key + ":batch"
+            page = (await r.incr(cursor) - 1) % ((size - 64 + 63) // 64)
+            await r.expire(cursor, 120)
+            start = 64 + page * 64
+            raw.extend(await r.lrange(key, start, start + 63))
+        newest = await r.lindex(key, -1)
+        newcomer = newcomer or newest
+        if newcomer and newcomer not in raw:
+            raw.append(newcomer)
         entries = []
+        parsed = []
         for item in raw:
             try:
                 e = json.loads(item)
@@ -49,23 +65,38 @@ async def _cluster_try_match(sio, r, game_mode):
                 await r.lrem(_MMQ + game_mode, 1, item)
                 continue
             # مدخل ميت (اتصاله انتهى)؟ ننظفه
-            if not await r.get('pr:conn:' + e.get('sid', '')):
-                await r.lrem(_MMQ + game_mode, 1, item)
-                await r.delete(_MMQ_SID + e.get('sid', ''))
-                if e.get('user_id'):
-                    await _release_uid(r,e)
+            parsed.append((item,e))
+        live = await r.mget(["pr:conn:" + e["sid"] for _, e in parsed]) if parsed else []
+        for (item,e), connected in zip(parsed, live):
+            if not connected:
+                await _discard(r, key, item, e)
                 continue
             entries.append((item, e))
 
-        choices = await asyncio.to_thread(ranked_pairs, [entry for _,entry in entries], game_mode)
+        ranking_started = time.monotonic()
+        choices = await asyncio.to_thread(ranked_pairs, [entry for _,entry in entries], game_mode,
+                                          json.loads(newcomer)["sid"] if newcomer else None)
+        ranking_ms = (time.monotonic()-ranking_started)*1000
+        attempts = 0
+        deadline = time.monotonic() + .2
+        matched_count = 0
+        used = set()
         for i,j in choices:
+            if i in used or j in used:
+                continue
+            if matched_count and (matched_count >= 8 or time.monotonic() >= deadline):
+                break
             p1_item,p1 = entries[i]
             p2_item,p2 = entries[j]
             room_code = "".join(secrets.choice(string.ascii_uppercase+string.digits) for _ in range(6))
             active_keys = ["pr:mm_active:"+str(p["user_id"]) for p in (p1,p2)]
+            attempts += 1
             reserved = await r.eval("""
                 if redis.call('GET',KEYS[2]) ~= ARGV[1] then return 0 end
                 if redis.call('GET',KEYS[3]) ~= ARGV[4] or redis.call('GET',KEYS[4]) ~= ARGV[5] then return 0 end
+                local t=redis.call('TIME')
+                local now=t[1]+t[2]/1000000
+                if now>=math.min(cjson.decode(ARGV[2]).time,cjson.decode(ARGV[3]).time)+30 then return 0 end
                 if not redis.call('LPOS',KEYS[1],ARGV[2]) or not redis.call('LPOS',KEYS[1],ARGV[3]) then return 0 end
                 if redis.call('EXISTS',KEYS[7],KEYS[8],KEYS[9])~=0 then return 0 end
                 redis.call('SET',KEYS[7],ARGV[6],'EX',120);redis.call('SET',KEYS[8],ARGV[6],'EX',120)
@@ -82,21 +113,44 @@ async def _cluster_try_match(sio, r, game_mode):
                 counts = alternatives(choices, i, j)
                 p1["alternatives"], p2["alternatives"] = counts[i], counts[j]
                 room_code, matched, rp_data = create_match_room(p1,p2,game_mode,room_code)
+                from app.domains.games.core_manager import persist_reservation
+                await persist_reservation(room_code, matched)
             except Exception:
-                for key in active_keys:
-                    await r.eval("if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) end",1,key,room_code)
-                for player in (p1,p2):
-                    await sio.emit('quick_play_error',{'msg':'تعذر إنشاء المباراة. أعد البحث.'},to=player['sid'])
-                raise
+                from app.domains.games.core_manager import rooms
+                rooms.pop(room_code, None)
+                await r.eval("if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) end",
+                             1, "pr:room_owner:"+room_code, cluster.WORKER_ID)
+                for player, raw, active in zip((p1,p2), (p1_item,p2_item), active_keys):
+                    restored = await r.eval("""
+                        if redis.call('GET',KEYS[1]) ~= ARGV[1] then return 0 end
+                        redis.call('DEL',KEYS[1])
+                        local t=redis.call('TIME')
+                        if t[1]+t[2]/1000000 >= cjson.decode(ARGV[2]).time+30 then return 0 end
+                        if redis.call('EXISTS',KEYS[3],KEYS[4],KEYS[5])>0 then return 0 end
+                        if redis.call('EXISTS',KEYS[6])==0 then return 0 end
+                        redis.call('SET',KEYS[3],ARGV[3],'EX',120)
+                        redis.call('SET',KEYS[4],ARGV[3],'EX',120)
+                        redis.call('LPUSH',KEYS[2],ARGV[2])
+                        return 1
+                    """,6,active,_MMQ+game_mode,_MMQ_SID+player['sid'],_MMQ_UID+str(player['user_id']),
+                        _cancel_key(player['sid'],player.get('requestId')),'pr:conn:'+player['sid'],
+                        room_code,raw,player['sid'])
+                    if not restored:
+                        await sio.emit('quick_play_error',{'requestId':player.get('requestId'),
+                            'msg':'تعذر إنشاء المباراة. أعد البحث.'},to=player['sid'])
+                return
             players_list = list(rp_data.values())
             for p in matched:
                 role = 'host' if p['sid'] == matched[0]['sid'] else 'guest'
                 await sio.emit('match_found',
-                               {'room_code': room_code, 'role': role,
+                               {'requestId': p.get('requestId'), 'room_code': room_code, 'role': role,
                                 'players': players_list}, to=p['sid'])
             print(f" [matchmaking] تطابق عنقودي {room_code} "
                   f"(مالكها worker {cluster.WORKER_ID})")
-            return
+            used.update((i, j))
+            matched_count += 1
+        logging.getLogger(__name__).info("match_batch mode=%s sample=%d ranking_ms=%.2f attempted=%d matched=%d",
+                                         game_mode,len(entries),ranking_ms,attempts,matched_count)
     finally:
         try:
             await r.eval("if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0",1,_MMQ_LOCK+game_mode,lease)
@@ -118,38 +172,44 @@ async def _cluster_join_queue(sio, sid, entry, game_mode):
     """,4,_MMQ+game_mode,_MMQ_SID+sid,_MMQ_UID+str(entry['user_id']),"pr:mm_active:"+str(entry["user_id"]),sid,json.dumps(entry,ensure_ascii=False))
     if not inserted:
         return False, "أنت بالفعل في البحث"
-    await _cluster_try_match(sio, r, game_mode)
+    await search_started(sio, sid, entry)
+    await _cluster_try_match(sio, r, game_mode, json.dumps(entry, ensure_ascii=False))
     return True, "تم الانضمام لطابور البحث"
 
 
-async def _release_uid(r,entry):
-    await r.eval("if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0",
-                 1,_MMQ_UID+str(entry['user_id']),entry['sid'])
+async def _discard(r, key, raw, entry):
+    # Compare and remove the serialized request before releasing its markers.
+    return await r.eval("""
+        if redis.call('LREM',KEYS[1],1,ARGV[1]) == 0 then return 0 end
+        if redis.call('GET',KEYS[2]) == ARGV[2] then redis.call('DEL',KEYS[2]) end
+        if redis.call('GET',KEYS[3]) == ARGV[2] then redis.call('DEL',KEYS[3]) end
+        return 1
+    """,3,key,_MMQ_SID+entry["sid"],_MMQ_UID+str(entry["user_id"]),raw,entry["sid"])
 
 
-async def _cluster_leave_queue(sid):
+def _cancel_key(sid, request_id):
+    return f"pr:mm_cancel:{sid}:{request_id or chr(45)}"
+
+
+async def _cluster_leave_queue(sid, request_id=None):
     r = await _redis_mm()
     if r is None:
         return False
-    removed = False
-    try:
-        from app.domains.games.core_manager import _get_valid_modes
-        for mode in _get_valid_modes():
-            key = _MMQ+mode
-            for item in await r.lrange(key, 0, -1):
-                try:
-                    e = json.loads(item)
-                except Exception:
-                    continue
-                if e.get('sid') == sid:
-                    await r.lrem(key, 1, item)
-                    if e.get('user_id'):
-                        await _release_uid(r,e)
-                    removed = True
-        await r.delete(_MMQ_SID + sid)
-    except Exception as ex:
-        print(f" [matchmaking] إلغاء عنقودي: {ex}")
-    return removed
+    if request_id:
+        await r.set(_cancel_key(sid,str(request_id)[:64]), "1", ex=120)
+    from app.domains.games.core_manager import _get_valid_modes
+    for mode in _get_valid_modes():
+        key = _MMQ+mode
+        for raw in await r.lrange(key, 0, -1):
+            entry = json.loads(raw)
+            if entry["sid"] == sid and (request_id is None or entry.get("requestId") == request_id):
+                if await _discard(r, key, raw, entry):
+                    return True
+    return False
+
+
+async def search_started(sio, sid, entry):
+    await sio.emit("quick_play_started", {"requestId":entry.get("requestId"), "expires_at": entry["time"] + 30, "server_time": time.time()}, to=sid)
 
 
 def register_matchmaking_events(sio):
@@ -163,25 +223,27 @@ def register_matchmaking_events(sio):
                     r = await _redis_mm()
                     if r is None:
                         return
-                    items = await r.lrange(_MMQ+mode,0,-1)
+                    items = await r.lrange(_MMQ+mode,0,127)
                     if not items:
                         return
                     for raw in items:
                         entry = json.loads(raw)
-                        if time.time()-entry['time'] >= 30 and await r.lrem(_MMQ+mode,1,raw):
-                            await r.eval("if redis.call('get',KEYS[1])==ARGV[1] then redis.call('del',KEYS[1],KEYS[2]) end",2,_MMQ_UID+str(entry['user_id']),_MMQ_SID+entry['sid'],entry['sid'])
-                            await sio.emit('quick_play_error',{'msg':'انتهى البحث. يمكنك المحاولة مجدداً.'},to=entry['sid'])
+                        if time.time()-entry['time'] >= 30 and await _discard(r,_MMQ+mode,raw,entry):
+                            await sio.emit('quick_play_error',{'requestId':entry.get('requestId'),'code':'expired','msg':'انتهى البحث. يمكنك المحاولة مجدداً.'},to=entry['sid'])
                     await _cluster_try_match(sio,r,mode)
                 else:
                     queue = matchmaking_queue.get(mode,[])
                     for entry in list(queue):
                         if time.time()-entry['time'] >= 30:
                             remove_from_queue(entry['sid'])
-                            await sio.emit('quick_play_error',{'msg':'انتهى البحث. يمكنك المحاولة مجدداً.'},to=entry['sid'])
+                            await sio.emit('quick_play_error',{'requestId':entry.get('requestId'),'code':'expired','msg':'انتهى البحث. يمكنك المحاولة مجدداً.'},to=entry['sid'])
                     if not queue:
                         return
                     await local_match(mode)
-                await asyncio.sleep(1)
+                if clustered and await r.getdel(_MMQ + mode + ":wake"):
+                    await asyncio.sleep(.05)
+                else:
+                    await asyncio.sleep(1)
         finally:
             tasks.pop(mode,None)
 
@@ -192,11 +254,12 @@ def register_matchmaking_events(sio):
     @sio.on('quick_play_search')
     async def quick_play_search(sid, data):
         # التحقق من هوية اللاعب قبل إدخاله الطابور
+        request_id = str(data.get('requestId') or '')[:64] or None
         token = data.get('token')
         user, db = verify_socket_token(token)
         if not user:
             print(f" [matchmaking] توكن غير صالح لـ sid={sid}")
-            await sio.emit('quick_play_error', {'msg': 'يجب تسجيل الدخول أولاً'}, to=sid)
+            await sio.emit('quick_play_error', {'requestId':request_id,'msg': 'يجب تسجيل الدخول أولاً'}, to=sid)
             return
 
         game_mode = data.get('game_mode')
@@ -215,7 +278,7 @@ def register_matchmaking_events(sio):
         leaver_ban = get_leaver_ban(user_id)
         if leaver_ban:
             print(f" [matchmaking]  uid={user_id} محظور (انسحاب متكرر): {leaver_ban['msg']}")
-            await sio.emit('quick_play_error', {'msg': leaver_ban['msg']}, to=sid)
+            await sio.emit('quick_play_error', {'requestId':request_id,'msg': leaver_ban['msg']}, to=sid)
             return
 
         # قد يفوت الهاتف إشعار التطابق أثناء انتقال التطبيق إلى الخلفية.
@@ -236,7 +299,7 @@ def register_matchmaking_events(sio):
             return
 
         success, msg = add_to_queue(sid, player_name, avatar, game_mode,
-                                     token=token, user_id=user_id, ip=client_ip)
+                                     token=token, user_id=user_id, ip=client_ip, request_id=request_id)
         print(f" [matchmaking] uid={user_id} دخل الطابور؟ {success} | {msg}")
 
         # المسار العنقودي: مع Redis نستخدم الطابور العالمي بدل المحلي
@@ -244,35 +307,45 @@ def register_matchmaking_events(sio):
         from app.infrastructure.redis_client import redis_enabled
         if r is None and redis_enabled():
             if success: remove_from_queue(sid)
-            await sio.emit('quick_play_error',{'msg':'البحث غير متاح مؤقتاً'},to=sid)
+            await sio.emit('quick_play_error',{'requestId':request_id,'msg':'البحث غير متاح مؤقتاً'},to=sid)
             return
         if r is not None:
             # add_to_queue أعلاه تحقق من صحة الوضع؛ نُخرجه من المحلي
             if success:
                 remove_from_queue(sid)
             else:
-                await sio.emit('quick_play_error', {'msg': msg}, to=sid)
+                await sio.emit('quick_play_error', {'requestId':request_id,'msg': msg}, to=sid)
                 return
             entry = {'sid': sid, 'name': player_name, 'avatar': avatar,
                      'token': token, 'user_id': user_id, 'ip': client_ip,
-                     'time': time.time()}
+                     'requestId': request_id, 'time': time.time()}
             ok, cmsg = await _cluster_join_queue(sio, sid, entry, game_mode)
             if ok:
                 schedule(game_mode,True)
             if not ok:
-                await sio.emit('quick_play_error', {'msg': cmsg}, to=sid)
+                await sio.emit('quick_play_error', {'requestId':request_id,'msg': cmsg}, to=sid)
             return
 
         if not success:
             print(f" [matchmaking] رُفض الدخول: {msg}")
-            await sio.emit('quick_play_error', {'msg': msg}, to=sid)
+            await sio.emit('quick_play_error', {'requestId':request_id,'msg': msg}, to=sid)
             return
 
+        from app.domains.games.core_manager import matchmaking_queue
+        entry = next((p for p in matchmaking_queue.get(game_mode, []) if p["sid"] == sid), None)
+        if entry:
+            await search_started(sio, sid, entry)
         schedule(game_mode,False)
         await local_match(game_mode)
 
     async def local_match(game_mode):
-        match_found, room_code, matched_players, rp_data = await check_queue_for_match(game_mode)
+        try:
+            match_found, room_code, matched_players, rp_data = await check_queue_for_match(game_mode)
+        except MatchStartFailure as exc:
+            for player in exc.players:
+                await sio.emit("quick_play_error", {"requestId":player.get("requestId"),
+                    "msg":"تعذر إنشاء المباراة. يمكنك إعادة البحث."}, to=player["sid"])
+            return
 
         if match_found:
             # هذا الـ worker أنشأ الغرفة — نسجّله مالكاً (no-op بلا Redis)
@@ -281,12 +354,13 @@ def register_matchmaking_events(sio):
             players_list = list(rp_data.values())
             for p in matched_players:
                 role = 'host' if p['sid'] == matched_players[0]['sid'] else 'guest'
-                await sio.emit('match_found', {'room_code': room_code, 'role': role, 'players': players_list}, to=p['sid'])
+                await sio.emit('match_found', {'requestId': p.get('requestId'), 'room_code': room_code, 'role': role, 'players': players_list}, to=p['sid'])
 
     @sio.on('cancel_quick_play')
-    async def cancel_quick_play(sid):
-        removed = remove_from_queue(sid)
+    async def cancel_quick_play(sid, data=None):
+        request_id = (data or {}).get("requestId")
+        removed = remove_from_queue(sid, request_id)
         if await _redis_mm() is not None:
-            removed = (await _cluster_leave_queue(sid)) or removed
+            removed = (await _cluster_leave_queue(sid, request_id)) or removed
         if removed:
-            await sio.emit('quick_play_cancelled', {}, to=sid)
+            await sio.emit('quick_play_cancelled', {'requestId': request_id}, to=sid)

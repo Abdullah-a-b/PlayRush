@@ -49,6 +49,9 @@ def _load_questions():
         except Exception as e:
             print(f" [bank] دمج المولّد: {e}")
         _QUESTIONS = [q for q in _QUESTIONS if q.get("active", True)]
+        from app.domains.games.ranked_content import eligible
+        for q in _QUESTIONS:
+            q["_ranked"] = eligible(q,"bank")
         print(f" [bank] حُمّل {len(_QUESTIONS)} سؤال (يدوي + مولّد)")
     return _QUESTIONS
 
@@ -84,12 +87,10 @@ def _record_seen_bulk(user_id, question_ids):
         from app.domains.games.models import BankSeen
         db = SessionLocal()
         try:
-            existing = {qid for (qid,) in db.query(BankSeen.question_id).filter(
-                BankSeen.user_id == user_id,
-                BankSeen.question_id.in_(list(question_ids))).all()}
-            for qid in question_ids:
-                if qid not in existing:
-                    db.add(BankSeen(user_id=user_id, question_id=qid))
+            from sqlalchemy.dialects.postgresql import insert
+            values = [dict(user_id=user_id, question_id=qid) for qid in sorted(set(question_ids))]
+            db.execute(insert(BankSeen).values(values).on_conflict_do_nothing(
+                index_elements=["user_id", "question_id"]))
             db.commit()
         finally:
             db.close()
@@ -115,22 +116,23 @@ def _recycle_seen(user_id):
         print(f" [bank] seen recycle: {e}")
 
 
-def _pick_question(difficulty, used_ids, user_id=None, _retried=False):
+def _pick_question(difficulty, used_ids, user_id=None, _retried=False, ranked=False):
     """يفلتر على: أسئلة المباراة الحالية + مشاهدات هذا اللاعب شخصياً."""
+    pool = [q for q in _load_questions() if not ranked or q.get("_ranked")]
     seen = _seen_ids_for_user(user_id)
     blocked = set(used_ids) | seen
-    qs = [q for q in _load_questions()
+    qs = [q for q in pool
           if q.get("diff") == difficulty and q.get("id") not in blocked]
     if not qs:  # نفس الصعوبة نفدت  أي صعوبة (النقاط تُحسب من السلّم المعروض)
-        qs = [q for q in _load_questions() if q.get("id") not in blocked]
+        qs = [q for q in pool if q.get("id") not in blocked]
     if not qs and user_id and not _retried:
         # نفدت القاعدة لهذا المستخدم  تدوير أقدم مشاهداته وإعادة المحاولة
         _recycle_seen(user_id)
-        return _pick_question(difficulty, used_ids, user_id, _retried=True)
+        return _pick_question(difficulty, used_ids, user_id, _retried=True, ranked=ranked)
     if not qs:  # آخر ملاذ (بلا user_id أو بعد التدوير): تجاهل seen
-        qs = [q for q in _load_questions() if q.get("id") not in used_ids]
+        qs = [q for q in pool if q.get("id") not in used_ids]
     if not qs:
-        qs = _load_questions()
+        qs = pool
     return random.choice(qs) if qs else None
 
 
@@ -214,9 +216,11 @@ def register_bank_events(sio):
         diff = gs.difficulty_now(sid)
         _uid = _uid_of(room, sid)
         # المنتقي يقرأ مشاهدات DB — في thread حتى لا يحجب event loop
-        q = await asyncio.to_thread(_pick_question, diff, gs.used_question_ids, _uid)
+        q = await asyncio.to_thread(_pick_question, diff, gs.used_question_ids, _uid, ranked=room.get("type") == "public")
         if not q:
-            return
+            q = {"id":"reserve_minutes","q":"كم دقيقة في الساعة؟","a":"60",
+                 "accepted":["60","٦٠"],"diff":"easy","cat":"عام"}
+            diff = "easy"
         sid = resolve_sid(room, sid)
         gs.pstate[sid]['question'] = q
         gs.pstate[sid]['question_diff'] = diff  # الصعوبة المعروضة (النقاط منها!)
@@ -336,6 +340,9 @@ def register_bank_events(sio):
                     is_correct = judged.get('accept')
                 except Exception:
                     is_correct = None
+                if (get_room_state(room_code) is not room or room.get('state') == 'finished'
+                        or gs.pstate.get(sid) is not ps or ps.get('question') is not q):
+                    return
                 if is_correct is None:
                     await sio.emit('judge_unavailable', {'msg':'تعذّر التحقق من الإجابة. سنبدل السؤال دون خصم نقاط.'}, to=sid)
                     gs.unfreeze(sid)
@@ -612,7 +619,7 @@ def register_bank_events(sio):
         _is_solo = bool(getattr(gs, "is_solo", False))
         if not dev_mode and not _is_solo and user_id:
             from app.domains.wallet.help_inventory import consume_help
-            if not consume_help(user_id, help_id):
+            if not consume_help(user_id, help_id, room.get("settlement_id") if room.get("type") == "public" else None):
                 await sio.emit('bank_help_result', {'ok': False, 'msg': 'لا تملك هذه المساعدة'}, to=sid)
                 return
         used.add(help_id)
@@ -674,7 +681,7 @@ def register_bank_events(sio):
     @sio.event
     async def bank_send_emoji(sid, data):
         """إرسال إيموجي متحرك. data: { roomCode, emojiId }"""
-        from app.core.anticheat import check_action_rate
+        from app.core.anticheat import check_account_rate
         room_code = (data or {}).get('roomCode')
         emoji_id = (data or {}).get('emojiId')
         if not emoji_id or not isinstance(emoji_id, str) or len(emoji_id) > 40:
@@ -685,7 +692,7 @@ def register_bank_events(sio):
         gs = room['game_state']
         if sid not in (gs.p1, gs.p2):
             return
-        rate_issue = check_action_rate(sid, 'bank_send_emoji', max_per_second=1)
+        rate_issue = await check_account_rate(sid, 'bank_send_emoji', max_per_second=1, room=get_room_state((data or {}).get('roomCode') or (data or {}).get('room_code')))
         if rate_issue:
             return
         opp = gs.p2 if sid == gs.p1 else gs.p1

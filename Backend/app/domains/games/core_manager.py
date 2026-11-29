@@ -63,7 +63,7 @@ def _allow_same_ip() -> bool:
     return is_dev_mode()
 
 
-def add_to_queue(sid, name, avatar, game_mode, token=None, user_id=None, ip=None):
+def add_to_queue(sid, name, avatar, game_mode, token=None, user_id=None, ip=None, request_id=None):
     # رفض أوضاع اللعب غير المعروفة قبل الدخول للطابور
     valid = _get_valid_modes()
     if not game_mode or game_mode not in valid:
@@ -83,6 +83,9 @@ def add_to_queue(sid, name, avatar, game_mode, token=None, user_id=None, ip=None
                     and p.get('sid') != sid
                     and p.get('sid') not in connected_players)
         ]
+    if any(p["sid"] == sid or (user_id and p.get("user_id") == user_id)
+           for mode, queue in matchmaking_queue.items() if mode != game_mode for p in queue):
+        return False, "لديك طلب بحث جارٍ في لعبة أخرى"
     for p in matchmaking_queue[game_mode]:
         if p['sid'] == sid:
             return False, "أنت بالفعل في طابور البحث!"
@@ -97,15 +100,16 @@ def add_to_queue(sid, name, avatar, game_mode, token=None, user_id=None, ip=None
         'token': token,
         'user_id': user_id,
         'ip': ip,
+        'requestId': request_id,
         'time': time.time()
     })
     return True, "تم الانضمام لطابور البحث"
 
 
-def remove_from_queue(sid):
+def remove_from_queue(sid, request_id=None):
     for mode, queue in matchmaking_queue.items():
         for i, p in enumerate(queue):
-            if p['sid'] == sid:
+            if p['sid'] == sid and (request_id is None or p.get('requestId') == request_id):
                 queue.pop(i)
                 return True
     return False
@@ -120,72 +124,143 @@ def estimated_strength(wins, losses, mode):
     return (wins + prior / 2) / (wins + losses + prior)
 
 
+class CandidateList(list):
+    """Ordered reservation attempts and eligible counts within the evaluated sample."""
+
+
 def alternatives(choices, i, j):
     """Other eligible opponents at decision time, independently for each player."""
+    if isinstance(choices, CandidateList):
+        return {k: choices.counts[k] - 1 for k in (i, j)}
     return {k: sum(k in pair for pair in choices) - 1 for k in (i, j)}
 
 
-def candidate_pairs(entries, blocked, friends, previous, now, strengths=None):
+def sampled_pairs(size, now, arrival=None):
+    # افحص كل الأزواج في الطوابير الصغيرة، ودوّر المرشحين في الطوابير الكبيرة.
+    from itertools import combinations
+    if size <= 25:
+        yield from combinations(range(size), 2)
+        return
+    # افحص الوافد مع أقدم 24 طلباً حتى لو لم يقع ضمن المسافات الدورية.
+    priority = set()
+    if arrival is not None:
+        priority = {tuple(sorted((i, arrival))) for i in range(min(size, 24)) if i != arrival}
+        yield from sorted(priority)
+    half = size // 2
+    for step in range(min(12, half)):
+        distance = 1 + (int(now) * 12 + step) % half
+        count = half if distance * 2 == size else size
+        for i in range(count):
+            j = (i + distance) % size
+            pair = (i, j) if i < j else (j, i)
+            if pair not in priority:
+                yield pair
+
+
+def eligible_stage(first_net, second_net, elapsed, blocked, friends, previous):
+    """Return the unlocked class, or None when this pair must keep waiting."""
+    if blocked or not 0 <= elapsed < 30:
+        return None
+    if friends:
+        threshold = 20
+    elif (not first_net or not second_net or first_net == second_net
+          or (":" in first_net) != (":" in second_net)):
+        # IPv4 وIPv6 قد يخرجان من الموجّه نفسه.
+        threshold = 15 if previous else 10
+    else:
+        threshold = 5 if previous else 0
+    return threshold if elapsed >= threshold else None
+
+
+def eligible_accounts(db, ids):
+    from app.domains.users.models import User
+    from app.domains.games.models import FairPlayAccount
+    from sqlalchemy import func
+    return set(row[0] for row in db.query(User.id).outerjoin(FairPlayAccount, FairPlayAccount.user_id==User.id)
+        .filter(User.id.in_(ids),User.is_banned.is_(False),User.is_verified.is_(True),
+                (FairPlayAccount.suspended_until.is_(None)) | (FairPlayAccount.suspended_until<=func.timezone("UTC", func.clock_timestamp()))))
+
+
+def pair_relations(db, lows, highs):
+    from sqlalchemy import text
+    query = text("""
+        SELECT p.lo, p.hi, f.status, r.status, v.low_id, EXISTS (
+            SELECT 1 FROM pair_settlements h WHERE h.low_id=p.lo AND h.high_id=p.hi)
+        FROM unnest(CAST(:lo AS integer[]), CAST(:hi AS integer[])) AS p(lo,hi)
+        LEFT JOIN friendships f ON f.user_id=p.lo AND f.friend_id=p.hi
+        LEFT JOIN friendships r ON r.user_id=p.hi AND r.friend_id=p.lo
+        LEFT JOIN reviewed_pair_restrictions v ON v.low_id=p.lo AND v.high_id=p.hi
+            AND v.expires_at > timezone('UTC', now())
+        WHERE v.low_id IS NOT NULL OR f.status IN ('accepted','blocked') OR r.status IN ('accepted','blocked')
+           OR EXISTS (SELECT 1 FROM pair_settlements h WHERE h.low_id=p.lo AND h.high_id=p.hi)
+    """)
+    blocked, friends, previous = set(), set(), set()
+    for low, high, forward, reverse, restricted, played in db.execute(query, {'lo': lows, 'hi': highs}):
+        pair = (low, high)
+        if restricted is not None or 'blocked' in (forward, reverse):
+            blocked.add(pair)
+        elif 'accepted' in (forward, reverse):
+            friends.add(pair)
+        if played:
+            previous.add(pair)
+    return blocked, friends, previous
+
+
+def candidate_pairs(entries, blocked, friends, previous, now, strengths=None, arrival=None):
     """Rank eligible pairs by unlocked class, then by the older request."""
+    import heapq
+    from collections import Counter
     from app.sockets.network_address import network_key
     networks = [network_key(entry.get('ip')) for entry in entries]
-    eligible = []
-    for i, first in enumerate(entries):
-        for j in range(i + 1, len(entries)):
-            second = entries[j]
+    counts = Counter()
+    def scored():
+        for i, j in sampled_pairs(len(entries), now, arrival):
+            first, second = entries[i], entries[j]
             ids = first.get('user_id'), second.get('user_id')
             if not all(ids) or ids[0] == ids[1]:
                 continue
             pair = tuple(sorted(ids))
             oldest = min(first['time'], second['time'])
-            elapsed = now - oldest
-            if pair in blocked or elapsed >= 30:
-                continue
-            left, right = networks[i], networks[j]
-            same_net = not left or not right or left == right or (":" in left) != (":" in right)
-            if pair in friends:
-                threshold = 20
-            elif same_net:
-                threshold = 15 if pair in previous else 10
-            else:
-                threshold = 5 if pair in previous else 0
-            if elapsed >= threshold:
+            threshold = eligible_stage(networks[i], networks[j], now - oldest,
+                                       pair in blocked, pair in friends, pair in previous)
+            if threshold is not None:
                 gap = abs(strengths.get(ids[0], .5) - strengths.get(ids[1], .5)) if strengths else 0
-                eligible.append((threshold, oldest, gap, max(first['time'], second['time']), i, j))
-    return [(i,j) for *_,i,j in sorted(eligible)]
+                counts[i] += 1
+                counts[j] += 1
+                yield threshold, oldest, gap, max(first['time'], second['time']), i, j
+    choices = CandidateList((i,j) for *_,i,j in heapq.nsmallest(64, scored()))
+    choices.counts = counts
+    return choices
 
 
-def ranked_pairs(entries, game_mode):
+def ranked_pairs(entries, game_mode, newcomer_sid=None):
     if len(entries) < 2:
         return []
-    from sqlalchemy import text, bindparam
-    from app.domains.games.models import PairSettlement
     from app.domains.users import friends as social
     from app.infrastructure.database import SessionLocal
     ids = list({p['user_id'] for p in entries if p.get('user_id')})
     social._init()
     with SessionLocal() as db:
-        from app.domains.users.models import GameStat, User
-        from app.domains.games.models import FairPlayAccount
-        from datetime import datetime
-        allowed = set(row[0] for row in db.query(User.id).outerjoin(FairPlayAccount, FairPlayAccount.user_id==User.id)
-            .filter(User.id.in_(ids),User.is_banned.is_(False),User.is_verified.is_(True),
-                    (FairPlayAccount.suspended_until.is_(None)) | (FairPlayAccount.suspended_until<=datetime.utcnow())))
-        blocked, friends = set(), set()
-        query = text("SELECT user_id,friend_id,status FROM friendships WHERE user_id IN :ids AND friend_id IN :ids").bindparams(bindparam("ids", expanding=True))
-        for a,b,status in db.execute(query, {'ids':ids}):
-            pair = tuple(sorted((a,b)))
-            if status == 'blocked':
-                blocked.add(pair)
-            elif status == 'accepted':
-                friends.add(pair)
+        from app.domains.users.models import GameStat
+        allowed = eligible_accounts(db, ids)
+        indices = sorted((i for i, entry in enumerate(entries) if entry.get('user_id') in allowed),
+                         key=lambda i: entries[i]['time'])
+        eligible = [entries[i] for i in indices]
+        now = time.time()
+        arrival = next((i for i, e in enumerate(eligible) if newcomer_sid and e.get("sid") == newcomer_sid), None)
+        lows, highs = [], []
+        for i, j in sampled_pairs(len(eligible), now, arrival):
+            low, high = sorted((eligible[i]['user_id'], eligible[j]['user_id']))
+            lows.append(low)
+            highs.append(high)
+        blocked, friends, previous = pair_relations(db, lows, highs)
         strengths = {uid: estimated_strength(w or 0, l or 0, game_mode)
                      for uid, w, l in db.query(GameStat.user_id, GameStat.wins, GameStat.losses)
                      .filter(GameStat.user_id.in_(ids), GameStat.game_mode == game_mode)}
-        previous = set(tuple(row) for row in db.query(PairSettlement.low_id, PairSettlement.high_id)
-                       .filter(PairSettlement.low_id.in_(ids), PairSettlement.high_id.in_(ids)).distinct())
-    return [(i,j) for i,j in candidate_pairs(entries, blocked, friends, previous, time.time(), strengths)
-            if entries[i]["user_id"] in allowed and entries[j]["user_id"] in allowed]
+    choices = candidate_pairs(eligible, blocked, friends, previous, now, strengths, arrival)
+    mapped = CandidateList((indices[i], indices[j]) for i,j in choices)
+    mapped.counts = {indices[i]: n for i,n in choices.counts.items()}
+    return mapped
 
 
 def create_match_room(p1, p2, game_mode, room_code=None):
@@ -199,6 +274,9 @@ def create_match_room(p1, p2, game_mode, room_code=None):
     alphabet = string.ascii_uppercase + string.digits
     room_code = room_code or ''.join(secrets.choice(alphabet) for _ in range(6))
 
+    state = _create_game_state(game_mode, room_code, p1, p2)
+    if state is None:
+        raise RuntimeError("game state initialization failed")
     rooms[room_code] = {
         'code': room_code,
         'type': 'public',
@@ -211,7 +289,7 @@ def create_match_room(p1, p2, game_mode, room_code=None):
             {'sid': p2['sid'], 'name': p2['name'], 'avatar': p2['avatar'],
              'token': p2.get('token'), 'user_id': p2.get('user_id'), 'role': 'guest', 'color': 'orange', 'alternatives': p2.get('alternatives')},
         ],
-        'game_state': _create_game_state(game_mode, room_code, p1, p2),
+        'game_state': state,
     }
 
     room_players_data = {
@@ -225,6 +303,22 @@ def create_match_room(p1, p2, game_mode, room_code=None):
         p2['sid']: p2.get('user_id'),
     }
     return room_code, [p1, p2], room_players_data
+
+
+async def persist_reservation(room_code, matched):
+    from uuid import uuid4
+    from app.domains.games.match_recovery import register
+    mid = uuid4().hex
+    await asyncio.to_thread(register, {"code":room_code, "players":matched}, mid, True)
+    room = rooms.get(room_code)
+    if room is not None:
+        room["settlement_id"] = mid
+
+
+class MatchStartFailure(Exception):
+    def __init__(self, players):
+        super().__init__("match creation failed")
+        self.players = players
 
 
 async def check_queue_for_match(game_mode):
@@ -243,9 +337,17 @@ async def check_queue_for_match(game_mode):
         if time.time()-min(p1['time'],p2['time']) >= 30:
             continue
         counts = alternatives(choices, i, j)
-        room_code,matched,rp_data = create_match_room(dict(p1, alternatives=counts[i]), dict(p2, alternatives=counts[j]), game_mode)
+        room_code = None
         live_queue.remove(p1)
         live_queue.remove(p2)
+        try:
+            room_code, matched, rp_data = create_match_room(
+                dict(p1, alternatives=counts[i]), dict(p2, alternatives=counts[j]), game_mode)
+            await persist_reservation(room_code, matched)
+        except Exception as exc:
+            if room_code:
+                rooms.pop(room_code, None)
+            raise MatchStartFailure((p1, p2)) from exc
         return True,room_code,matched,rp_data
     return False,None,None,None
 

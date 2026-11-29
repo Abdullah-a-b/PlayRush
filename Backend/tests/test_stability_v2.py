@@ -9,13 +9,13 @@ from app.domains.games.core_manager import candidate_pairs
 
 
 class QueueBoundaries(unittest.TestCase):
-    def test_shared_or_uncertain_network_waits(self):
-        for left, right in (("192.0.2.1:3345","::ffff:192.0.2.1"),
-                            ("[2001:db8:1::a]:3345","2001:db8:1::b"),
-                            ("192.0.2.1","2001:db8:1::b"),(None,None)):
-            entries = [dict(time=0,ip=ip,user_id=i) for i,ip in enumerate((left,right),1)]
+    def test_shared_network_not_eligible_at_two_seconds(self):
+        for a,b in (("192.0.2.1:4567","::ffff:192.0.2.1"),
+                    ("[2001:db8:1::12]:2345","2001:db8:1::34"),
+                    ("192.0.2.1","2001:db8:1::34"), (None,"192.0.2.1")):
+            entries=[dict(time=0,ip=a,user_id=1),dict(time=2,ip=b,user_id=2)]
             for previous, threshold in ((set(),10),({(1,2)},15)):
-                self.assertFalse(candidate_pairs(entries,set(),set(),previous,threshold-.01))
+                self.assertFalse(candidate_pairs(entries,set(),set(),previous,2))
                 self.assertTrue(candidate_pairs(entries,set(),set(),previous,threshold))
 
     def test_older_wait_opens_class_but_never_bypasses_blocks(self):
@@ -30,8 +30,38 @@ class QueueBoundaries(unittest.TestCase):
             self.assertEqual(candidate_pairs([a,b],{(1,2)},*args,b['time']),[])
             self.assertEqual(candidate_pairs([a,b],set(),*args,130),[])
 
+    def test_preferred_new_arrival_and_no_duplicate_candidates(self):
+        from app.domains.games.core_manager import sampled_pairs
+        pairs = list(sampled_pairs(200, 99, 199))
+        self.assertEqual(len(pairs), len(set(pairs)))
+        self.assertTrue(all((i,199) in pairs for i in range(24)))
+        players = [dict(user_id=i,time=t,ip=f'192.0.2.{i+1}') for i,t in ((1,100),(2,103))]
+        self.assertEqual(candidate_pairs(players,set(),set(),set(),103),[(0,1)])
+
+    def test_failed_factory_does_not_publish_room(self):
+        from app.domains.games import core_manager as cm
+        players = [dict(user_id=i,sid=str(i),name=str(i),avatar="") for i in (1,2)]
+        with patch.object(cm,"_create_game_state",return_value=None), self.assertRaises(RuntimeError):
+            cm.create_match_room(*players,"bank","TESTFAIL")
+        self.assertNotIn("TESTFAIL",cm.rooms)
+
+    def test_local_persistence_failure_returns_both_original_requests(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from app.domains.games import core_manager as cm
+        players = [dict(user_id=i,sid=str(i),time=time.time(),name=str(i),avatar="",requestId=str(i))
+                   for i in (1,2)]
+        with patch.dict(cm.matchmaking_queue,bank=list(players)), patch.object(cm,"ranked_pairs",return_value=[(0,1)]), \
+             patch.object(cm,"_create_game_state",return_value=object()), \
+             patch.object(cm,"persist_reservation",new=AsyncMock(side_effect=RuntimeError("db offline"))):
+            before = set(cm.rooms)
+            with self.assertRaises(cm.MatchStartFailure) as failed:
+                asyncio.run(cm.check_queue_for_match("bank"))
+            self.assertEqual(list(failed.exception.players),players)
+            self.assertEqual(set(cm.rooms),before)
+
     def test_first_entry_does_not_hold_others(self):
-        entries=[dict(time=0,user_id=i,ip=f'192.0.2.{i}') for i in (1,2,3)]
+        entries=[dict(time=0,user_id=i,ip=f'192.0.2.{i+1}') for i in (1,2,3)]
         self.assertEqual(candidate_pairs(entries,{(1,2),(1,3)},set(),set(),1),[(1,2)])
 
 
@@ -47,5 +77,21 @@ class ShadowPlayTests(unittest.TestCase):
                          "five_alternating_winners_with_repeated_surrenders")
 
     def test_new_players_can_match_immediately(self):
-        players = [dict(user_id=i, time=100, ip=f'192.0.2.{i}') for i in (1, 2)]
+        players = [dict(user_id=i, time=100, ip=f'192.0.2.{i+1}') for i in (1, 2)]
         self.assertEqual(candidate_pairs(players, set(), set(), set(), 100), [(0, 1)])
+
+class MigratedQuizContent(unittest.TestCase):
+    def test_change_or_disablement_invalidates_grandfathered_entry(self):
+        import json
+        from app.core.paths import DATA_DIR
+        from app.domains.games.ranked_content import eligible, fingerprint
+        for mode in ("bank","knowledge"):
+            raw = json.loads((DATA_DIR/(mode+"_questions.json")).read_text(encoding="utf8"))
+            row = (raw["questions"] if isinstance(raw,dict) else raw)[0]
+            self.assertTrue(eligible(row,mode))
+            self.assertFalse(eligible(dict(row,active=False),mode))
+            edited = dict(row,q=row["q"]+" updated")
+            self.assertFalse(eligible(edited,mode))
+            approved = dict(edited,ranked_approved=True,reviewed_hash=fingerprint(edited),
+                            reviewed_at="2026-11-28",source="test editorial review")
+            self.assertTrue(eligible(approved,mode))
