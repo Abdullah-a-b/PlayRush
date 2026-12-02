@@ -217,33 +217,52 @@ def register_matchmaking_events(sio):
     tasks = {}
     async def service(mode, clustered):
         from app.domains.games.core_manager import matchmaking_queue
+        last_error_log = 0.0
         try:
             while True:
-                if clustered:
-                    r = await _redis_mm()
-                    if r is None:
-                        return
-                    items = await r.lrange(_MMQ+mode,0,127)
-                    if not items:
-                        return
-                    for raw in items:
-                        entry = json.loads(raw)
-                        if time.time()-entry['time'] >= 30 and await _discard(r,_MMQ+mode,raw,entry):
-                            await sio.emit('quick_play_error',{'requestId':entry.get('requestId'),'code':'expired','msg':'انتهى البحث. يمكنك المحاولة مجدداً.'},to=entry['sid'])
-                    await _cluster_try_match(sio,r,mode)
-                else:
-                    queue = matchmaking_queue.get(mode,[])
-                    for entry in list(queue):
-                        if time.time()-entry['time'] >= 30:
-                            remove_from_queue(entry['sid'])
-                            await sio.emit('quick_play_error',{'requestId':entry.get('requestId'),'code':'expired','msg':'انتهى البحث. يمكنك المحاولة مجدداً.'},to=entry['sid'])
-                    if not queue:
-                        return
-                    await local_match(mode)
-                if clustered and await r.getdel(_MMQ + mode + ":wake"):
-                    await asyncio.sleep(.05)
-                else:
-                    await asyncio.sleep(1)
+                r = None
+                try:
+                    if clustered:
+                        r = await _redis_mm()
+                        if r is None:
+                            return
+                        items = await r.lrange(_MMQ+mode,0,127)
+                        if not items:
+                            return
+                        for raw in items:
+                            entry = json.loads(raw)
+                            if time.time()-entry['time'] >= 30 and await _discard(r,_MMQ+mode,raw,entry):
+                                await sio.emit('quick_play_error',{'requestId':entry.get('requestId'),'code':'expired','msg':'انتهى البحث. يمكنك المحاولة مجدداً.'},to=entry['sid'])
+                        await _cluster_try_match(sio,r,mode)
+                    else:
+                        queue = matchmaking_queue.get(mode,[])
+                        for entry in list(queue):
+                            if time.time()-entry['time'] >= 30:
+                                remove_from_queue(entry['sid'], entry.get('requestId'))
+                                await sio.emit('quick_play_error',{'requestId':entry.get('requestId'),'code':'expired','msg':'انتهى البحث. يمكنك المحاولة مجدداً.'},to=entry['sid'])
+                        if not queue:
+                            return
+                        await local_match(mode)
+                except Exception:
+                    # تعطل Neon/Redis مؤقتاً لا ينبغي أن يقتل عامل المطابقة
+                    # ويترك الطلبات عالقة بلا انتهاء أو إمكانية إعادة المحاولة.
+                    now = time.monotonic()
+                    if now - last_error_log >= 15:
+                        logging.getLogger(__name__).exception(
+                            "تعذر فحص طابور المطابقة مؤقتاً (mode=%s)", mode)
+                        last_error_log = now
+                delay = 1
+                if clustered and r is not None:
+                    try:
+                        if await r.getdel(_MMQ + mode + ":wake"):
+                            delay = .05
+                    except Exception:
+                        now = time.monotonic()
+                        if now - last_error_log >= 15:
+                            logging.getLogger(__name__).exception(
+                                "تعذر قراءة إشارة طابور المطابقة (mode=%s)", mode)
+                            last_error_log = now
+                await asyncio.sleep(delay)
         finally:
             tasks.pop(mode,None)
 

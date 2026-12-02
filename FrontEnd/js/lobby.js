@@ -665,6 +665,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     let searchRequestId;
     function showExpired() {
         if (!searching) return;
+        // قد يتأخر/يفشل حدث انتهاء البحث من السيرفر؛ لا نترك اللاعب عالقاً.
+        // الإلغاء مرتبط بمعرّف هذا الطلب فقط، فلا يؤثر على إعادة البحث التالية.
+        socket.emit('cancel_quick_play', {requestId: searchRequestId});
         stopSearchClock();
         searching = false;
         mmRadar.style.display = 'none';
@@ -690,8 +693,12 @@ window.addEventListener('DOMContentLoaded', async () => {
         const digits = new Intl.NumberFormat('ar-EG');
         function render() {
             const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-            mmStatusDesc.textContent = seconds ? `الوقت المتبقي · ${digits.format(seconds)} ث` : 'اكتمل العدّ التنازلي';
-            if (!seconds) stopSearchClock();
+            if (seconds) {
+                mmStatusDesc.textContent = `الوقت المتبقي · ${digits.format(seconds)} ث`;
+            } else {
+                mmStatusDesc.textContent = 'اكتمل العدّ التنازلي';
+                showExpired();
+            }
         }
         render();
         searchTimer = setInterval(render, 250);
