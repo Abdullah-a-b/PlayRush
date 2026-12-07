@@ -11,6 +11,7 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
     const event=(name,data)=>send(game+'_'+name,data);
     const keyed=values=>({[me]:values[0],[bot]:values[1]});
     let state,timer;
+    const recovery={sameAnswerWindow:false,replacementQuestion:false};
     let preparing = !checkpoint.live;
     if(resume)try{state=JSON.parse(localStorage.getItem(key));}catch{}
     if(resume && !state)try{
@@ -149,7 +150,7 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
     function showBoard(initial){
         if(initial){
             event('new_round_started',{turn:me});
-            event('board_init',{board:state.cells.map(c=>({letter:deck[c.q].a[0],color:c.owner===null?null:color(c.owner)}))});
+            event('board_init',{board:state.cells.map(c=>({letter:c.letter ?? deck[c.q].a[0],color:c.owner===null?null:color(c.owner)}))});
         }
         event('turn_changed',{turn_sid:state.turn?bot:me,turn_color:color(state.turn)});
         if(state.phase==='choose'){
@@ -157,7 +158,7 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
             return;
         }
         const q=deck[state.cells[state.selected].q];
-        event('hex_locked',{hexIndex:state.selected,letter:q.a[0]});
+        event('hex_locked',{hexIndex:state.selected,letter:state.cells[state.selected].letter ?? q.a[0]});
         questionDeadline=Date.now()+30000;
         event('new_question',{timer:30,questionData:{question:q.q}});
         if(state.phase==='typing'){event('buzzed',{sid:me,time:10});after(10000,()=>letterMiss(''));return;}
@@ -258,11 +259,14 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
             const cells=checkpoint.board.map((c,i)=>{
                 const candidates=deck.map((q,n)=>norm(q.a)[0]===norm(c.letter)[0]?n:null).filter(n=>n!==null);
                 const exact=candidates.find(n=>deck[n].q===checkpoint.question && i===checkpoint.selected);
-                return {q:exact??pick(candidates),owner:c.color===color(0)?0:c.color===color(1)?1:null};
+                return {q:exact??pick(candidates),letter:c.letter,owner:c.color===color(0)?0:c.color===color(1)?1:null};
             });
             if(cells.every(c=>c.q!==undefined)){
                 Object.assign(state,{cells,step:0,used:[],strikes:[0,0],turn:checkpoint.turn||0,selected:checkpoint.selected,phase:checkpoint.selected==null?'choose':'play'});
-                if(checkpoint.typing && deck[cells[state.selected]?.q]?.q===checkpoint.question)state.phase='typing';
+                const resumedQuestion=deck[cells[state.selected]?.q]?.q;
+                recovery.sameAnswerWindow=Boolean(checkpoint.typing && resumedQuestion && resumedQuestion===checkpoint.question);
+                recovery.replacementQuestion=Boolean(checkpoint.question && resumedQuestion && resumedQuestion!==checkpoint.question);
+                if(recovery.sameAnswerWindow)state.phase='typing';
             }
         }else{
             const matches=deck.map((c,i)=>(game==='knowledge'?c.q===checkpoint.question:clues?.length && clues.every((h,j)=>c.clues[j]===h))?i:null).filter(i=>i!==null);
@@ -303,4 +307,5 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
     }else begin();
     const exit=document.getElementById('backToLobbyBtn') || document.querySelector('#winMessageOverlay button[onclick]');
     exit?.addEventListener('click',e=>{e.stopImmediatePropagation();location.assign('../categories.html?practice=1');},true);
+    return recovery;
 };

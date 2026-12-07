@@ -431,7 +431,7 @@ def register_career_events(sio):
         if not room or not room.get('game_state'):
             return
         gs = room['game_state']
-        if not gs.is_player_in_game(sid):
+        if room.get('state') != 'playing' or gs.stage == 'finished' or not gs.is_player_in_game(sid):
             return
         winner_sid = gs.opponent(sid)
         gs.stage = 'finished'

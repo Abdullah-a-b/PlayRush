@@ -7,7 +7,7 @@
 // ============================================================
 //  الاتصال والجلسة
 // ============================================================
-const socket = io(API_URL, { transports: ['websocket', 'polling'], upgrade: true });
+const socket = io(API_URL, { transports: ['websocket', 'polling'], upgrade: true, tryAllTransports: true });
   window.attachPracticeRecovery(socket, 'huroof');
   socket.on('practice_ready', done => {
     _readyShown = true;

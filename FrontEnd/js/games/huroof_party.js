@@ -7,7 +7,7 @@
 // ============================================================
 //  الاتصال بالسوكيت
 // ============================================================
-const socket = io(API_URL, { transports: ['websocket', 'polling'], upgrade: true });
+const socket = io(API_URL, { transports: ['websocket', 'polling'], upgrade: true, tryAllTransports: true });
 
 // ============================================================
 //  الحروف العربية

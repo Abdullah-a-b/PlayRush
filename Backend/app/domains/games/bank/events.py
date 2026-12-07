@@ -555,7 +555,7 @@ def register_bank_events(sio):
         room_code = (data or {}).get('roomCode')
         room, gs = _room_gs(room_code)
         sid = resolve_sid(room, sid)
-        if not room or not gs.is_player_in_game(sid):
+        if not room or room.get('state') != 'playing' or gs.stage == 'finished' or not gs.is_player_in_game(sid):
             return
         winner_sid = gs.opponent(sid)
         gs.stage = 'finished'

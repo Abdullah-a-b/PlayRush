@@ -194,7 +194,7 @@ test('temporary mobile-resume server failure retains both saved credentials', as
     assert.equal(rig.localStorage.getItem('pr_mobile_resume'), 'resume');
 });
 
-async function updateHarness(getInfo, native = true) {
+async function updateHarness(getInfo, native = true, overrides = {}, browser = {}) {
     const clock = virtualTime();
     const dialogs = [];
     const probes = [];
@@ -202,7 +202,8 @@ async function updateHarness(getInfo, native = true) {
         return { style: {}, children: [], appendChild(child) { this.children.push(child); } };
     }
     load('app_update.js', {
-        window: native ? { Capacitor: { Plugins: { App: { getInfo } } } } : {},
+        window: native ? { Capacitor: { Plugins: { App: { getInfo }, Browser: browser.bridge } }, ...browser.window } : {},
+        URL,
         document: {
             readyState: 'complete', getElementById: () => null, createElement: element,
             body: { appendChild: dialog => dialogs.push(dialog) },
@@ -213,7 +214,7 @@ async function updateHarness(getInfo, native = true) {
         fetch: async url => {
             probes.push(new URL(url).pathname);
             return { ok: true, json: async () => ({
-                min_supported: '1.1.0', latest: '1.3.0', url: 'https://test.invalid/download',
+                min_supported: '1.1.0', latest: '1.3.0', url: 'https://test.invalid/download', ...overrides,
             }) };
         },
     });
@@ -221,10 +222,12 @@ async function updateHarness(getInfo, native = true) {
     return { probes, dialogs };
 }
 
-test('rejected Capacitor app info continues through the unknown-version update policy', async () => {
+test('rejected Capacitor app info offers a download but never blocks entry', async () => {
     const { probes, dialogs } = await updateHarness(async () => { throw new Error('bridge rejected'); });
     assert.deepEqual(probes, ['/app-version']);
-    assert.match(dialogs[0].children[0].innerHTML, /تحديث ضروري/);
+    const box = dialogs[0].children[0];
+    assert.match(box.innerHTML, /تعذّر التحقق من إصدارك/);
+    assert.ok(box.children.some(x => x.textContent === 'لاحقاً'));
 });
 
 test('latest native version and ordinary web do not show Android update dialog', async () => {
@@ -233,4 +236,32 @@ test('latest native version and ordinary web do not show Android update dialog',
     const web = await updateHarness(null, false);
     assert.equal(web.probes.length, 0);
     assert.equal(web.dialogs.length, 0);
+});
+
+test('published optional update can be postponed but a known unsupported version is blocked', async () => {
+    const optional = await updateHarness(async () => ({ version: '1.2.0' }));
+    assert.ok(optional.dialogs[0].children[0].children.some(x => x.textContent === 'لاحقاً'));
+    const mandatory = await updateHarness(async () => ({ version: '1.0.5' }));
+    assert.match(mandatory.dialogs[0].children[0].innerHTML, /تحديث ضروري/);
+    assert.ok(!mandatory.dialogs[0].children[0].children.some(x => x.textContent === 'لاحقاً'));
+});
+
+test('notes display as plain text and rejected native browser falls back once', async () => {
+    const opens = [];
+    const { dialogs } = await updateHarness(async () => ({ version: '1.2.0' }), true, {
+        notes: 'تم تحسين <المطابقة>، وحفظ النقاط.'
+    }, {
+        bridge: { open: async () => { throw new Error('browser bridge failed'); } },
+        window: { open: (url, target) => { opens.push([url, target]); return {}; } },
+    });
+    const box = dialogs[0].children[0];
+    assert.ok(!box.innerHTML.includes('<المطابقة>'));
+    assert.equal(box.children[0].textContent, 'تم تحسين <المطابقة>، وحفظ النقاط.');
+    await box.children.find(x => x.textContent.includes('تحميل التحديث')).onclick();
+    assert.deepEqual(opens, [['https://test.invalid/download', '_system']]);
+});
+
+test('invalid download URL does not produce a broken blocking dialog', async () => {
+    const app = await updateHarness(async () => ({ version: '1.0.0' }), true, { url: 'about:blank' });
+    assert.equal(app.dialogs.length, 0);
 });

@@ -382,12 +382,8 @@ async def app_version():
       APP_DOWNLOAD_URL     رابط التنزيل (ثابت — استبدل الملف في Drive)
       APP_UPDATE_NOTES     نص قصير لما تغيّر
     """
-    return {
-        "latest": os.environ.get("APP_LATEST_VERSION", "1.0.0"),
-        "min_supported": os.environ.get("APP_MIN_VERSION", "1.0.0"),
-        "url": os.environ.get("APP_DOWNLOAD_URL", ""),
-        "notes": os.environ.get("APP_UPDATE_NOTES", ""),
-    }
+    from app.core.app_release import app_release
+    return app_release()
 
 
 @app.get("/health", tags=["System"])
