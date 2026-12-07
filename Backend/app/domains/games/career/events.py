@@ -14,6 +14,7 @@ from app.domains.games.core_manager import get_room_state, rooms
 from app.domains.games.career.engine import CareerGameState
 from app.domains.games.career import pilot, solo_bot as _solo
 from app.domains.games.career.online import reserve_player
+from app.domains.games.room_policy import is_ranked_room
 from app.domains.wallet.reward_service import record_match_result
 from app.core.text_processor import check_answer
 from app.domains.games import trained_bot
@@ -218,7 +219,7 @@ def register_career_events(sio):
             lp = next((p for p in room['players'] if p['sid'] != winner_sid), None)
             # 🤖 الوضع الفردي: لا XP/عملات/فوز-خسارة/تصنيف إطلاقاً — حارس صريح
             # (لا نعتمد على token=None للبوت كآلية أساسية، بعكس نمط حروف).
-            if wp and lp and not getattr(gs, 'is_solo', False):
+            if wp and lp and is_ranked_room(room):
                 try:
                     # في thread — لا يحجب event loop (قفل صف + عدة استعلامات)
                     await asyncio.to_thread(
@@ -438,7 +439,7 @@ def register_career_events(sio):
         room['state'] = 'finished'
         wp = next((p for p in room['players'] if p['sid'] == winner_sid), None)
         lp = next((p for p in room['players'] if p['sid'] == sid), None)
-        if wp and lp and not getattr(gs, 'is_solo', False):
+        if wp and lp and is_ranked_room(room):
             try:
                 await asyncio.to_thread(
                     record_match_result, wp, lp, 'career',

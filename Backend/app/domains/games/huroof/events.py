@@ -18,6 +18,7 @@ from app.domains.games.models import Question
 from app.domains.users.models import User
 from app.domains.games.core_manager import get_room_state, rooms
 from app.domains.games.huroof.engine import HuroofGameState
+from app.domains.games.room_policy import is_ranked_room
 from app.domains.wallet.reward_service import record_match_result
 from app.infrastructure.telegram_bot import send_secret_to_mobile
 
@@ -544,18 +545,19 @@ def register_huroof_events(sio):
                         # معامل مكافحة التواطؤ من user_ids الغرفة
 
                         # في thread — لا يحجب event loop
-                        await asyncio.to_thread(
-                            record_match_result, winner_player, loser_player,
-                            room.get('game_mode', 'huroof'), extra={
-                                'winner_rounds': gs.points[player_color],
-                                'loser_rounds':  gs.points[loser_color],
-                                'friendly': room.get('type') == 'friendly',
-                            })
+                        if is_ranked_room(room):
+                            await asyncio.to_thread(
+                                record_match_result, winner_player, loser_player,
+                                room.get('game_mode', 'huroof'), extra={
+                                    'winner_rounds': gs.points[player_color],
+                                    'loser_rounds':  gs.points[loser_color],
+                                    'friendly': room.get('type') == 'friendly',
+                                })
 
-                        # مباراة مكتملة بشرف للطرفين  تعافي السمعة
-                        from app.domains.games.leaver_penalty import record_clean_match
-                        for _uid in (room.get('user_ids') or {}).values():
-                            record_clean_match(_uid)
+                            # مباراة مكتملة بشرف للطرفين  تعافي السمعة
+                            from app.domains.games.leaver_penalty import record_clean_match
+                            for _uid in (room.get('user_ids') or {}).values():
+                                record_clean_match(_uid)
 
                         await sio.emit('huroof_match_over', {
                             'winner': player_color,
@@ -1243,13 +1245,13 @@ def register_huroof_events(sio):
             room['game_state'].state_version += 9999
         winner_color = winner_player.get('color') or ('orange' if players[0] is loser_player else 'green')
         is_friendly = room.get('type') == 'friendly'
-        is_solo = room.get('is_solo') or room.get('type') == 'solo'
-        if not is_solo:
+        ranked = is_ranked_room(room)
+        if ranked:
             await asyncio.to_thread(
                 record_match_result, winner_player, loser_player, room.get('game_mode', 'huroof'),
                 extra={'reason': 'surrender', 'friendly': is_friendly})
 
-        if not is_friendly and not is_solo:
+        if ranked:
             from app.domains.games.leaver_penalty import record_leave, record_clean_match
             user_ids_map = room.get('user_ids') or {}
             loser_uid = user_ids_map.get(sid)

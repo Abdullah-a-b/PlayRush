@@ -15,6 +15,7 @@ const programs = Object.fromEntries(['offline_deck.js', 'solo_recall.js', 'emerg
 
 function simulate(game, level, seed) {
     let now=0, sequence=0, firstAction=null, firstCorrect=null, opened=false, knowledgeAnswer;
+    let localFinishes=0;
     const timers=new Map(), microtasks=[], listeners=new Map(), store=new Map();
     const random=Object.create(Math);
     random.random=()=>{
@@ -22,10 +23,12 @@ function simulate(game, level, seed) {
         return seed/4294967296;
     };
     const socket={
+        emit() { throw new Error('Practice attempted to emit over the original socket'); },
         id:'qa-person',
         listeners: event=>listeners.get(event)||[],
     };
     const on=(event,fn)=>listeners.set(event,[...(listeners.get(event)||[]),fn]);
+    on(game+'_match_over',()=>{localFinishes++;});
     const window={};
     const ctx=vm.createContext({
         window, Math:random, Date:{now:()=>now}, queueMicrotask:fn=>microtasks.push(fn),
@@ -80,6 +83,9 @@ function simulate(game, level, seed) {
         const [id, t]=next;timers.delete(id);now=t.deadline;t.fn();
     }
     assert.ok(opened, game+'/'+level+' failed to present initial content');
+    socket.emit(game+'_surrender');
+    while(microtasks.length)microtasks.shift()();
+    assert.equal(localFinishes,1,game+'/'+level+' should only display its local result');
     return {firstAction,firstCorrect};
 }
 

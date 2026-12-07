@@ -1,6 +1,7 @@
 import asyncio
 from app.sockets.state import connected_players, game_lobby_players, disconnect_timers
 from app.domains.games.core_manager import leave_room, get_room_state, rooms
+from app.domains.games.room_policy import is_ranked_room
 from app.domains.wallet.reward_service import record_match_result
 from app.domains.games.sockets.lobby import return_players_to_lobby, presence_delta # نستوردها من ملف اللوبي
 
@@ -14,11 +15,12 @@ def register_connection_events(sio):
                 if missing_player:
                     print(f"⏰ [Timeout] إعلان فوز الخصم في الغرفة {room_code}.")
                     winner_player = next((p for p in room['players'] if p.get('old_sid') != old_sid), None)
-                    winner_color = winner_player['color'] if winner_player else 'green'
-                    await asyncio.to_thread(
-                        record_match_result, winner_player, missing_player, room.get('game_mode', 'huroof'),
-                        extra={'reason': 'surrender',
-                               'friendly': room.get('type') == 'friendly'})
+                    winner_color = (winner_player or {}).get('color') or 'green'
+                    if winner_player and is_ranked_room(room):
+                        await asyncio.to_thread(
+                            record_match_result, winner_player, missing_player, room.get('game_mode', 'huroof'),
+                            extra={'reason': 'surrender',
+                                   'friendly': room.get('type') == 'friendly'})
                     await sio.emit('show_winner', {'color': winner_color, 'reason': 'surrender'}, room=room_code)
                     room['state'] = 'finished'
                     if room.get('game_state'): room['game_state'].state_version += 9999

@@ -100,20 +100,28 @@ async def exercise(port,kind,mode,tokens,ids):
             assert actual==expected,(kind,mode,actual)
         print('PASS exit and settlement',kind,mode,flush=True)
 
-async def solo_huroof(port, token, uid):
+async def solo_mode(port, token, uid, mode):
+    """Solo is local-only for Bank; the other four have actual server practice."""
+    from app.domains.games.models import FairPlayAccount, ShadowOutcome
+    with SessionLocal() as db:
+        u = db.get(User, uid)
+        before = (u.total_matches, u.wins, u.losses, u.xp, u.coins)
     async with AsyncExitStack() as stack:
         game = await client(stack, port, 0)
-        await emit(game, 'huroof_start_solo', {'token': token, 'difficulty': 'beginner'})
+        await emit(game, mode+'_start_solo', {'token': token, 'difficulty': 'beginner'})
         room = await recv(game, 'solo_started')
-        await recv(game, 'huroof_board_init')
-        await emit(game, 'huroof_surrender', {'roomCode': room['room_code']})
-        result = await recv(game, 'show_winner')
-        assert result['color'] != room['your_color']
-        with SessionLocal() as db:
-            from app.domains.games.models import FairPlayAccount
-            assert db.get(FairPlayAccount, uid) is None
-            assert db.query(GameStat).filter_by(user_id=uid).count() == 0
-        print('PASS solo Huroof exit: no ranked stats or absence penalty', flush=True)
+        await recv(game, openings[mode])
+        await emit(game, mode+'_surrender', {'roomCode': room['room_code']})
+        result = await recv(game, 'show_winner' if mode=='huroof' else mode+'_match_over')
+        if mode=='huroof':
+            assert result['color'] != room['your_color']
+    with SessionLocal() as db:
+        u = db.get(User, uid)
+        assert (u.total_matches, u.wins, u.losses, u.xp, u.coins) == before
+        assert db.get(FairPlayAccount, uid) is None
+        assert db.query(ShadowOutcome).filter((ShadowOutcome.low_id==uid) | (ShadowOutcome.high_id==uid)).count() == 0
+        assert db.query(GameStat).filter_by(user_id=uid).count() == 0
+    print('PASS server practice exit:',mode,'no ranked stats, rewards or penalty',flush=True)
 
 
 async def main():
@@ -122,8 +130,9 @@ async def main():
         raise SystemExit("Use a fresh local database with PLAYRUSH_DISPOSABLE_DB=1.")
     register_models();Base.metadata.create_all(engine)
     rows=[(kind,mode) for kind in ('private','ranked') for mode in openings]
+    solo_modes=('huroof','career','whoami','knowledge')
     with SessionLocal.begin() as db:
-        users=[User(email=uuid.uuid4().hex+'@test.invalid',player_name='QA '+str(i),is_verified=True) for i in range(len(rows)*2+1)]
+        users=[User(email=uuid.uuid4().hex+'@test.invalid',player_name='QA '+str(i),is_verified=True) for i in range(len(rows)*2+len(solo_modes))]
         db.add_all(users);db.flush();tokens=[issue_user_token(u) for u in users];ids=[u.id for u in users]
         for qid in playable_qids():
             p=ROSTER_BY_QID[qid]
@@ -143,7 +152,8 @@ async def main():
                 for i,(kind,mode) in enumerate(rows):
                     await asyncio.sleep(.6)
                     await exercise(port,kind,mode,tokens[2*i:2*i+2],ids[2*i:2*i+2])
-                await solo_huroof(port, tokens[-1], ids[-1])
+                for mode, token, uid in zip(solo_modes, tokens[len(rows)*2:], ids[len(rows)*2:]):
+                    await solo_mode(port, token, uid, mode)
                 await asyncio.sleep(1)
         finally:
             server.terminate()
