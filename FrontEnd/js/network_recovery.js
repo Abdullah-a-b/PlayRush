@@ -1,3 +1,17 @@
+// Use an explicit abort timer for WebViews that lack AbortSignal.timeout.
+window.probePlayRushHealth = async function(timeout=5000) {
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),timeout);
+    try {
+        const response=await fetch(CONFIG.API_URL+'/health',{cache:'no-store',signal:controller.signal});
+        return response.ok;
+    }catch{
+        return false;
+    }finally{
+        clearTimeout(timer);
+    }
+};
+
 // A suspended WebView socket can disconnect while the phone still has internet.
 window.watchNetworkLoss = function (onLoss, socket) {
     let pending=false, timer, generation=0, failures=0, wasBackground=false, stopped=false;
@@ -20,13 +34,9 @@ window.watchNetworkLoss = function (onLoss, socket) {
             if (navigator.onLine && socket?.connected) return cancel();
             // HTTP readiness only proves recovery for pages without a game socket.
             // A disconnected socket must complete its own handshake.
-            if (navigator.onLine && !socket) {
-                try {
-                    const response=await fetch(CONFIG.API_URL+'/health',{
-                        cache:'no-store',signal:AbortSignal.timeout(5000)
-                    });
-                    if(response.ok) { if(ticket===generation)cancel(); return; }
-                } catch {}
+            if (navigator.onLine && !socket && await window.probePlayRushHealth()) {
+                if(ticket===generation)cancel();
+                return;
             }
             if(ticket!==generation || document.hidden) return;
             if(++failures < 2){schedule();return;}
@@ -46,4 +56,6 @@ window.watchNetworkLoss = function (onLoss, socket) {
     socket?.on('disconnect',suspect);
     socket?.on('connect_error',suspect);
     socket?.on('connect',cancel);
+    // Call after the page finishes loading if the backend must be checked on entry.
+    return suspect;
 };

@@ -57,7 +57,7 @@ function networkHarness({ withSocket = true, online = true, onLossResult } = {})
     const calls = { losses: 0, connects: 0, probes: 0 };
     const socket = { connected: false, connect() { calls.connects++; }, on: socketEvents.on };
     load('network_recovery.js', {
-        window, document, navigator, AbortSignal, ...clock,
+        window, document, navigator, AbortController, ...clock,
         CONFIG: { API_URL: 'https://test.invalid' },
         fetch: async () => { calls.probes++; return { ok: true }; },
     });

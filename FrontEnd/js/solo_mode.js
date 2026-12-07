@@ -11,20 +11,25 @@
         { id: 'expert',   label: 'خبير',   desc: 'نادراً ما يخطئ — تحدٍّ حقيقي',      icon: '👑' },
     ];
 
-    function launch(gameMode, difficulty) {
-        // نمرّر الوضع الفردي عبر رابط صفحة اللعبة
-        if (!navigator.onLine || window.PRPracticeLobby) {
-            if(gameMode==='huroof'){
-                const key='pr.match.local.2.huroof.'+difficulty;
-                if(localStorage.getItem(key) && !window.confirm('تريد استئناف المباراة المحفوظة؟ اختر إلغاء لبدء مباراة جديدة.')){
+    function launch(gameMode, difficulty, forceOffline=false) {
+        const offline = forceOffline || !navigator.onLine || window.PRPracticeLobby;
+        if (offline && ['huroof','career','whoami','knowledge'].includes(gameMode)) {
+            const key='pr.match.local.2.'+gameMode+'.'+difficulty;
+            const legacyKey='pr.practice.v1.'+gameMode;
+            try {
+                const saved=JSON.parse(localStorage.getItem(key) || 'null');
+                const legacy=JSON.parse(localStorage.getItem(legacyKey) || 'null');
+                const resumable=(saved && saved.phase && saved.phase!=='done')
+                    || (legacy && !legacy.done && legacy.level===difficulty);
+                if(resumable && !window.confirm('تريد استئناف المباراة المحفوظة؟ اختر إلغاء لبدء مباراة جديدة.')){
                     localStorage.removeItem(key);
-                    localStorage.removeItem('pr.practice.v1.huroof');
+                    if(legacy?.level===difficulty) localStorage.removeItem(legacyKey);
                 }
-            }
-            window.location.href = 'games/'+gameMode+'.html?solo=1&practice=1&difficulty=' + difficulty;
-            return;
+            } catch { /* التلف أو منع التخزين لا يمنع بدء التدريب. */ }
         }
-        window.location.href = 'games/' + gameMode + '.html?solo=1&difficulty=' + difficulty;
+        const params=new URLSearchParams({solo:'1', difficulty});
+        if(offline)params.set('practice','1');
+        window.location.href='games/'+gameMode+'.html?'+params.toString();
     }
 
     function openLevelPicker(gameMode) {
@@ -98,6 +103,10 @@
         const practice = document.createElement('a');
         practice.href = 'games/'+gameMode+'.html?solo=1&practice=1&difficulty=medium';
         practice.textContent = 'تدريب دون اتصال';
+        practice.addEventListener('click', event => {
+            event.preventDefault();
+            launch(gameMode, 'medium', true);
+        });
         practice.style.cssText = 'display:block;text-align:center;color:#d6e6ff;padding:8px';
         box.appendChild(practice);
         box.appendChild(cancel);

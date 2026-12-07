@@ -327,6 +327,7 @@ socket.on('room_joined', (data) => {
 
   // ===== نهاية المباراة =====
   socket.on('bank_match_over', (d) => {
+    if (typeof Swal !== 'undefined') Swal.close();
     pauseTurnTimer();
     clearInterval(answerCountdown);
     clearInterval(turnCountdown);

@@ -357,7 +357,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 
     } catch (error) {
         if (!document.hidden && !navigator.onLine) {
-            return window.location.replace('categories.html?practice=1');
+            return window.location.replace('categories.html?practice=1&outage=1');
         }
         if (startup) return startup.retry();
         showToast('خطأ في الاتصال بالسيرفر', 'error');

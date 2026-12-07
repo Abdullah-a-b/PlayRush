@@ -109,7 +109,7 @@
             }
         } else if (result.status === 0 || result.status >= 500) {
             clearTimeout(watchdog);
-            if (!document.hidden && !navigator.onLine) location.replace('categories.html?practice=1');
+            if (!document.hidden && !navigator.onLine) location.replace('categories.html?practice=1&outage=1');
             else showRecovery();
         } else showRecovery();
     });

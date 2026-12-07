@@ -598,6 +598,7 @@ socket.on('huroof_match_over', (data) => {
 });
 
 socket.on('show_winner', (data) => {
+    if (typeof Swal !== 'undefined') Swal.close();
     const winnerName = data.color === myColor ? playersStatsData.me.name : playersStatsData.opponent.name;
     document.getElementById('winner-color').textContent  = winnerName;
     document.getElementById('winner-color').style.color  = data.color === 'green' ? '#4CAF50' : '#FF9800';

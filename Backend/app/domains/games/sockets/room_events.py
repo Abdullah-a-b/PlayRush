@@ -2,7 +2,8 @@ import secrets
 import time
 import string
 import asyncio
-from app.sockets.state import connected_players, disconnect_timers
+from app.sockets.state import connected_players
+from app.sockets.disconnect_grace import cancel_disconnect_grace
 from app.domains.games.core_manager import _create_game_state, create_room, join_room, get_room_state
 from app.domains.wallet.reward_service import get_player_full_stats, get_clean_avatar
 from app.sockets.auth_helper import verify_socket_token
@@ -103,10 +104,13 @@ def register_room_events(sio):
                     p['user_id'] = joining_user_id
 
         from app.domains.games.reconnect import remap_match_sid
+        returned_during_grace = False
         if room_obj and msg == 'reconnected':
             for player in room_obj['players']:
                 if player.get('sid') == sid:
-                    remap_match_sid(room_obj, player.get('old_sid'), sid)
+                    old_sid = player.get('old_sid')
+                    returned_during_grace = cancel_disconnect_grace(room_code, old_sid)
+                    remap_match_sid(room_obj, old_sid, sid)
 
         # مزامنة شاملة: نربط sids المحرك بلاعبي الغرفة الحاليين عبر
         # user_id (مصدر الحقيقة الثابت). يعالج جذر KeyError/فشل الدور:
@@ -348,10 +352,11 @@ def register_room_events(sio):
                         import traceback; traceback.print_exc()
 
         if msg in ["reconnected", "reconnected_ready"]:
-            if room_code in disconnect_timers:
-                disconnect_timers[room_code].cancel()
-                del disconnect_timers[room_code]
-                await sio.emit('opponent_reconnected', {'msg': 'عاد الخصم للعب!'}, room=room_code)
+            if returned_during_grace:
+                opponent_sid = next((p.get('sid') for p in room['players']
+                                     if p.get('sid') and p['sid'] != sid), None)
+                if opponent_sid:
+                    await sio.emit('opponent_reconnected', {'msg': 'عاد الخصم للعب!'}, to=opponent_sid)
 
             gs = room.get('game_state')
             reconnect_game_mode = room.get('game_mode', 'huroof')

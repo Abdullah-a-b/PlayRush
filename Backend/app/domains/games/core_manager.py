@@ -386,7 +386,7 @@ def join_room(room_code, sid, player_name, avatar, user_id=None):
         if user_id is not None:
             for p in room['players']:
                 if p.get('user_id') == user_id:
-                    old_sid = p.get('sid')
+                    old_sid = p.get('sid') or p.get('old_sid')
                     p['old_sid'] = old_sid
                     p['sid'] = sid
                     p['avatar'] = avatar

@@ -392,6 +392,7 @@ socket.on('room_joined', (data) => {
   });
 
   socket.on('career_match_over', (d) => {
+    if (typeof Swal !== 'undefined') Swal.close();
     stopRevealBar();
     clearInterval(answerCountdown);
     buzzBtn.disabled = true;

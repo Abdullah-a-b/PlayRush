@@ -11,8 +11,8 @@ from app.domains.games.models import CareerPlayer
 
 openings={'huroof':'huroof_board_init','bank':'bank_round_start','career':'career_reveal_state','whoami':'whoami_reveal_state','knowledge':'knowledge_round_start'}
 
-async def recv(ws,event,predicate=lambda p:True):
-    async with asyncio.timeout(12):
+async def recv(ws,event,predicate=lambda p:True,timeout=12):
+    async with asyncio.timeout(timeout):
         while True:
             msg=await ws.recv()
             if msg=='2': await ws.send('3')
@@ -124,6 +124,30 @@ async def solo_mode(port, token, uid, mode):
     print('PASS server practice exit:',mode,'no ranked stats, rewards or penalty',flush=True)
 
 
+async def double_disconnect(port, tokens):
+    """One return must not cancel the other player's real 30-second deadline."""
+    async with AsyncExitStack() as stack:
+        views = await asyncio.gather(*(client(stack,port,i) for i in range(2)))
+        await emit(views[0], 'create_room', {'token': tokens[0], 'game_mode': 'bank'})
+        code = (await recv(views[0], 'room_created'))['room_code']
+        await emit(views[1], 'join_room', {'token': tokens[1], 'room_code': code})
+        await asyncio.gather(*(recv(w, 'match_found') for w in views))
+        play = await asyncio.gather(*(client(stack,port,i) for i in range(2)))
+        await asyncio.gather(*(emit(w, 'join_room', {'token': t,'room_code': code})
+                               for w,t in zip(play,tokens)))
+        await asyncio.gather(*(recv(w,'room_joined') for w in play))
+        await asyncio.gather(*(recv(w,'bank_round_start') for w in play))
+        await play[0].close()
+        await recv(play[1],'opponent_disconnected')
+        await play[1].close()
+        restored = await client(stack,port,0)
+        await emit(restored,'join_room',{'token':tokens[0],'room_code':code})
+        joined=await recv(restored,'room_joined')
+        outcome=await recv(restored,'bank_match_over',timeout=36)
+        assert outcome['winner']==joined['your_sid'] and outcome['reason']=='disconnect',outcome
+        print('PASS double disconnect -> A returned -> B grace expires alone -> A sees Bank result',flush=True)
+
+
 async def main():
     if (engine.url.host not in {"127.0.0.1", "localhost", "::1"}
             or os.environ.get("PLAYRUSH_DISPOSABLE_DB") != "1"):
@@ -132,7 +156,7 @@ async def main():
     rows=[(kind,mode) for kind in ('private','ranked') for mode in openings]
     solo_modes=('huroof','career','whoami','knowledge')
     with SessionLocal.begin() as db:
-        users=[User(email=uuid.uuid4().hex+'@test.invalid',player_name='QA '+str(i),is_verified=True) for i in range(len(rows)*2+len(solo_modes))]
+        users=[User(email=uuid.uuid4().hex+'@test.invalid',player_name='QA '+str(i),is_verified=True) for i in range(len(rows)*2+len(solo_modes)+2)]
         db.add_all(users);db.flush();tokens=[issue_user_token(u) for u in users];ids=[u.id for u in users]
         for qid in playable_qids():
             p=ROSTER_BY_QID[qid]
@@ -154,6 +178,7 @@ async def main():
                     await exercise(port,kind,mode,tokens[2*i:2*i+2],ids[2*i:2*i+2])
                 for mode, token, uid in zip(solo_modes, tokens[len(rows)*2:], ids[len(rows)*2:]):
                     await solo_mode(port, token, uid, mode)
+                await double_disconnect(port,tokens[-2:])
                 await asyncio.sleep(1)
         finally:
             server.terminate()

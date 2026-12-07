@@ -1,4 +1,5 @@
 import ast
+import asyncio
 import types
 import unittest
 from pathlib import Path
@@ -41,22 +42,32 @@ class DisconnectSettlementPolicy(unittest.IsolatedAsyncioTestCase):
                     write = Mock()
                     async def thread(fn, *args, **kwargs):
                         return fn(*args, **kwargs)
+                    from app.sockets import disconnect_grace as grace
+                    current = asyncio.current_task()
+                    timers = {("local", "player"): current}
                     env = {
-                        "asyncio": types.SimpleNamespace(sleep=AsyncMock(), to_thread=thread),
+                        "asyncio": types.SimpleNamespace(sleep=AsyncMock(), to_thread=thread,
+                                                         current_task=lambda: current),
                         "get_room_state": lambda _: room,
                         "is_ranked_room": is_ranked_room,
                         "sio": types.SimpleNamespace(emit=AsyncMock()),
                         "record_match_result": write,
                         "return_players_to_lobby": AsyncMock(),
                         "rooms": {"local": room},
-                        "disconnect_timers": {"local": object()},
+                        "disconnect_result": grace.disconnect_result,
+                        "cancel_room_graces": grace.cancel_room_graces,
+                        "forget_disconnect_grace": grace.forget_disconnect_grace,
                     }
                     exec(compile(ast.Module(body=[handler], type_ignores=[]), str(source), "exec"), env)
-                    await env["handle_disconnection_timeout"]("local", "player")
+                    from unittest.mock import patch
+                    with patch.object(grace, "disconnect_timers", timers):
+                        await env["handle_disconnection_timeout"]("local", "player")
                     self.assertEqual(write.call_count, int(kind == "public"))
                     self.assertEqual(room["state"], "finished")
                     self.assertNotIn("local", env["rooms"])
-                    self.assertNotIn("local", env["disconnect_timers"])
+                    self.assertEqual(timers, {})
+                    expected = "show_winner" if game == "huroof" else game + "_match_over"
+                    self.assertEqual(env["sio"].emit.await_args.args[0], expected)
 
 
 class PracticeNormalFinishPolicy(unittest.IsolatedAsyncioTestCase):
