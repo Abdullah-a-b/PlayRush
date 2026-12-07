@@ -267,3 +267,17 @@ hr {
 .login-link a:hover {
   text-decoration: underline;
 }
+/* زر حقيقي للتبديل باللمس أو لوحة المفاتيح دون إرسال النموذج. */
+button.toggle-password {
+    display: grid;
+    place-items: center;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+}
+button.toggle-password:focus-visible {
+    outline: 2px solid #facc15;
+    outline-offset: 2px;
+}

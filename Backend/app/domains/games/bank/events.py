@@ -198,7 +198,9 @@ def register_bank_events(sio):
                 return
             if gs.stage != 'playing' or gs.round != round_no:
                 return
-            if gs.pstate[sid]['done']:
+            # قد تتغير هوية الاتصال أثناء انتظار المؤقت؛ لا نقرأ حالة معرّف انتهى.
+            player_state = gs.pstate.get(sid)
+            if player_state is None or player_state['done']:
                 return
             if gs.remaining(sid) <= 0:
                 await _end_player_turn(room_code, sid, round_no)
@@ -211,8 +213,12 @@ def register_bank_events(sio):
     async def _next_question(room_code, sid):
         room, gs = _room_gs(room_code)
         sid = resolve_sid(room, sid)
-        if not room or gs.stage != 'playing' or gs.pstate[sid]['done']:
+        if not room or gs.stage != 'playing':
             return
+        player_state = gs.pstate.get(sid)
+        if player_state is None or player_state['done']:
+            return
+        round_no = gs.round
         diff = gs.difficulty_now(sid)
         _uid = _uid_of(room, sid)
         # المنتقي يقرأ مشاهدات DB — في thread حتى لا يحجب event loop
@@ -221,15 +227,22 @@ def register_bank_events(sio):
             q = {"id":"reserve_minutes","q":"كم دقيقة في الساعة؟","a":"60",
                  "accepted":["60","٦٠"],"diff":"easy","cat":"عام"}
             diff = "easy"
+        current_room, current_gs = _room_gs(room_code)
+        if (current_room is not room or current_gs is not gs
+                or gs.stage != 'playing' or gs.round != round_no):
+            return
         sid = resolve_sid(room, sid)
-        gs.pstate[sid]['question'] = q
-        gs.pstate[sid]['question_diff'] = diff  # الصعوبة المعروضة (النقاط منها!)
+        player_state = gs.pstate.get(sid)
+        if player_state is None or player_state['done']:
+            return
+        player_state['question'] = q
+        player_state['question_diff'] = diff  # الصعوبة المعروضة (النقاط منها!)
         # نتتبع أسئلة هذا اللاعب لتسجيلها بالجملة عند نهاية المباراة
         if _uid:
             asyncio.create_task(asyncio.to_thread(_record_seen_bulk, _uid, [q['id']]))
         # المضاعفة تلتصق بهذا السؤال
-        if gs.pstate[sid].pop('double_next', False):
-            gs.pstate[sid]['double_active'] = True
+        if player_state.pop('double_next', False):
+            player_state['double_active'] = True
         gs.used_question_ids.append(q['id'])
         gs.bump_version()
         # السؤال يذهب للاعبه فقط (كلٌّ بسؤاله)
@@ -462,7 +475,10 @@ def register_bank_events(sio):
     async def _end_player_turn(room_code, sid, round_no):
         room, gs = _room_gs(room_code)
         sid = resolve_sid(room, sid)
-        if not room or gs.round != round_no or gs.pstate[sid]['done']:
+        if not room or gs.round != round_no:
+            return
+        player_state = gs.pstate.get(sid)
+        if player_state is None or player_state['done']:
             return
         banked = gs.bank(sid)  # بنك تلقائي
         gs.mark_done(sid)

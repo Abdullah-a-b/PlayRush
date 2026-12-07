@@ -18,7 +18,9 @@ window.watchNetworkLoss = function (onLoss, socket) {
         timer=setTimeout(async () => {
             if (ticket!==generation || document.hidden) return;
             if (navigator.onLine && socket?.connected) return cancel();
-            if (navigator.onLine) {
+            // HTTP readiness only proves recovery for pages without a game socket.
+            // A disconnected socket must complete its own handshake.
+            if (navigator.onLine && !socket) {
                 try {
                     const response=await fetch(CONFIG.API_URL+'/health',{
                         cache:'no-store',signal:AbortSignal.timeout(5000)
@@ -33,7 +35,7 @@ window.watchNetworkLoss = function (onLoss, socket) {
     }
     function suspect() { if(!stopped && !pending){pending=true;schedule();} }
     for (const event of ['offline','pr-native-offline']) window.addEventListener(event,suspect);
-    for (const event of ['online','pr-native-online']) window.addEventListener(event,()=>{if(pending)schedule();});
+    for (const event of ['online','pr-native-online']) window.addEventListener(event,resume);
     document.addEventListener('visibilitychange',()=>{
         generation++;clearTimeout(timer);
         if(document.hidden){wasBackground=true;failures=0;}

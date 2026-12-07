@@ -6,7 +6,8 @@
   "scripts": {
     "cap:add:android": "npx cap add android",
     "cap:sync": "npx cap sync",
-    "cap:open:android": "npx cap open android"
+    "cap:open:android": "npx cap open android",
+    "android:prepare": "node scripts/prepare-android.cjs"
   },
   "devDependencies": {
     "@capacitor/cli": "^6.1.2"

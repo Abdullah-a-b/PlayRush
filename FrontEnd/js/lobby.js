@@ -696,12 +696,11 @@ window.addEventListener('DOMContentLoaded', async () => {
             if (seconds) {
                 mmStatusDesc.textContent = `الوقت المتبقي · ${digits.format(seconds)} ث`;
             } else {
-                mmStatusDesc.textContent = 'اكتمل العدّ التنازلي';
                 showExpired();
             }
         }
         render();
-        searchTimer = setInterval(render, 250);
+        if (searching) searchTimer = setInterval(render, 250);
     }
     socket.on('quick_play_started', data => {
         if (searching && (!data.requestId || data.requestId === searchRequestId)) startSearchClock(Math.max(0, (data.expires_at - data.server_time) * 1000));
@@ -726,7 +725,10 @@ window.addEventListener('DOMContentLoaded', async () => {
         if (searching) return;
         mmStart.hidden = true;
         searching = true;
-        searchRequestId = crypto.randomUUID();
+        // على شبكة LAN عبر HTTP قد لا تتوفر randomUUID، لكن getRandomValues تعمل.
+        searchRequestId = crypto.randomUUID?.() ??
+            Array.from(crypto.getRandomValues(new Uint8Array(16)),
+                byte => byte.toString(16).padStart(2, '0')).join('');
         nextActions.hidden = true;
         lobbyMainContent.style.display   = 'none';
         matchmakingScreen.style.display  = 'flex';

@@ -25,3 +25,6 @@ ios/
 .claude
 # Local Codex configuration
 .codex/
+
+# Isolated generated Android workspaces
+.build/

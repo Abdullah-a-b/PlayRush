@@ -35,12 +35,15 @@
         return 0;
     }
 
-    function installedVersion() {
+    async function installedVersion() {
         try {
             var App = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
-            if (App && App.getInfo) return App.getInfo().then(function (i) { return i.version; });
+            if (App && App.getInfo) {
+                var info = await App.getInfo();
+                return info && info.version || null;
+            }
         } catch (e) {}
-        return Promise.resolve(null);
+        return null;
     }
 
     function openLink(url) {

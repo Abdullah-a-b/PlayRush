@@ -21,8 +21,11 @@ function setupPasswordToggle(toggleId, inputId) {
         toggle.addEventListener('click', function () {
             const type = input.getAttribute('type') === 'password' ? 'text' : 'password';
             input.setAttribute('type', type);
-            this.classList.toggle('fa-eye');
-            this.classList.toggle('fa-eye-slash');
+            const visible = type === 'text';
+            this.setAttribute('aria-pressed', String(visible));
+            const icon = this.querySelector('i');
+            icon.classList.toggle('fa-eye', !visible);
+            icon.classList.toggle('fa-eye-slash', visible);
         });
     }
 }

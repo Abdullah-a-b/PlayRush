@@ -12,10 +12,22 @@
     const api = () => CONFIG.API_URL;
     const current = () => localStorage.getItem('token') || sessionStorage.getItem('token');
     async function enroll(access) {
-        const response = await fetch(api() + '/auth/mobile-enroll', {method:'POST', headers:{Authorization:'Bearer ' + access}});
-        if (response.ok) {
-            const data = await response.json();
-            if (current() === access && data.credential) localStorage.setItem(resumeKey, data.credential);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4000);
+        try {
+            const response = await fetch(api() + '/auth/mobile-enroll', {
+                method: 'POST',
+                headers: { Authorization: 'Bearer ' + access },
+                signal: controller.signal,
+            });
+            if (response.ok) {
+                const data = await response.json();
+                if (!controller.signal.aborted && current() === access && data.credential) {
+                    localStorage.setItem(resumeKey, data.credential);
+                }
+            }
+        } finally {
+            clearTimeout(timer);
         }
     }
 
@@ -80,21 +92,26 @@
             } else if (response.status === 401) localStorage.removeItem(resumeKey);
             else throw new Error('resume unavailable');
         }
-        await enroll(savedToken);
-        return fetch(CONFIG.API_URL + '/auth/me', {
-        headers: { Authorization: 'Bearer ' + savedToken },
-        signal: abort.signal,
-    }); }).then(async response => ({
+        return fetch(api() + '/auth/me', {
+            headers: { Authorization: 'Bearer ' + savedToken },
+            signal: abort.signal,
+        });
+    }).then(async response => ({
         status: response.status,
         user: response.ok ? await response.json() : null,
     })).catch(() => ({ status: 0, user: null }));
     const account = Promise.race([request, timeout]).finally(() => clearTimeout(deadline));
     account.then(result => {
-        if (!result.user && (result.status === 0 || result.status >= 500)) {
+        if (result.user) {
+            // التسجيل لتحسين الاستئناف القادم، وليس شرطاً لفتح الجلسة الحالية.
+            if (current() === savedToken && !localStorage.getItem(resumeKey)) {
+                enroll(savedToken).catch(() => {});
+            }
+        } else if (result.status === 0 || result.status >= 500) {
             clearTimeout(watchdog);
             if (!document.hidden && !navigator.onLine) location.replace('categories.html?practice=1');
             else showRecovery();
-        } else if (!result.user) showRecovery();
+        } else showRecovery();
     });
     watchdog = setTimeout(showRecovery, 10000);
 

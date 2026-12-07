@@ -1,5 +1,6 @@
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from app.core.shadow_network import network_cases
 
@@ -36,3 +37,27 @@ class GeminiReviewContract(unittest.TestCase):
             for payload, expected in [('["review"]', ["review"]), ('["ban"]', None), ('[]', None)]:
                 model.generate_content.return_value.text = payload
                 self.assertEqual(classify_batch([{"game":"bank"}]), expected)
+
+
+class MatchReviewRetryTests(unittest.TestCase):
+    def test_transient_failure_retries_then_uses_classifier_result(self):
+        from app.core import match_review
+
+        features = [{"game": "bank"}]
+        with patch.object(match_review, "classify_batch", side_effect=[TimeoutError, ["ordinary"]]) as classify, \
+             patch.object(match_review.time, "sleep") as sleep:
+            self.assertEqual(match_review._classify_with_retry(features), ["ordinary"])
+        self.assertEqual(classify.call_count, 2)
+        sleep.assert_called_once_with(0.5)
+
+    def test_persistent_failure_falls_back_and_no_model_does_not_retry(self):
+        from app.core import match_review
+
+        for value, expected_calls in [(TimeoutError, 2), (None, 1)]:
+            with self.subTest(value=value), \
+                 patch.object(match_review, "classify_batch",
+                              side_effect=value if value is not None else None,
+                              return_value=None) as classify, \
+                 patch.object(match_review.time, "sleep"):
+                self.assertIsNone(match_review._classify_with_retry([{"game": "bank"}]))
+            self.assertEqual(classify.call_count, expected_calls)

@@ -158,23 +158,15 @@ async def _cluster_try_match(sio, r, game_mode, newcomer=None):
             pass
 
 
-async def _cluster_join_queue(sio, sid, entry, game_mode):
-    """إدخال للطابور العالمي + محاولة مطابقة فورية."""
-    r = await _redis_mm()
-    if r is None:
-        return False, "البحث غير متاح مؤقتاً"
-    inserted = await r.eval("""
+async def _cluster_join_queue(r, sid, entry, game_mode, raw):
+    """إدخال الطلب للطابور العالمي بشكل ذري."""
+    return await r.eval("""
         if redis.call('EXISTS',KEYS[2],KEYS[3],KEYS[4])~=0 then return 0 end
         redis.call('SET',KEYS[2],ARGV[1],'EX',120)
         redis.call('SET',KEYS[3],ARGV[1],'EX',120)
         redis.call('RPUSH',KEYS[1],ARGV[2])
         return 1
-    """,4,_MMQ+game_mode,_MMQ_SID+sid,_MMQ_UID+str(entry['user_id']),"pr:mm_active:"+str(entry["user_id"]),sid,json.dumps(entry,ensure_ascii=False))
-    if not inserted:
-        return False, "أنت بالفعل في البحث"
-    await search_started(sio, sid, entry)
-    await _cluster_try_match(sio, r, game_mode, json.dumps(entry, ensure_ascii=False))
-    return True, "تم الانضمام لطابور البحث"
+    """,4,_MMQ+game_mode,_MMQ_SID+sid,_MMQ_UID+str(entry['user_id']),"pr:mm_active:"+str(entry["user_id"]),sid,raw)
 
 
 async def _discard(r, key, raw, entry):
@@ -225,7 +217,9 @@ def register_matchmaking_events(sio):
                     if clustered:
                         r = await _redis_mm()
                         if r is None:
-                            return
+                            # الطلبات السابقة قد تبقى في Redis حتى بعد تعطل الاتصال مؤقتاً.
+                            await asyncio.sleep(1)
+                            continue
                         items = await r.lrange(_MMQ+mode,0,127)
                         if not items:
                             return
@@ -338,11 +332,22 @@ def register_matchmaking_events(sio):
             entry = {'sid': sid, 'name': player_name, 'avatar': avatar,
                      'token': token, 'user_id': user_id, 'ip': client_ip,
                      'requestId': request_id, 'time': time.time()}
-            ok, cmsg = await _cluster_join_queue(sio, sid, entry, game_mode)
-            if ok:
-                schedule(game_mode,True)
-            if not ok:
-                await sio.emit('quick_play_error', {'requestId':request_id,'msg': cmsg}, to=sid)
+            raw = json.dumps(entry, ensure_ascii=False)
+            if not await _cluster_join_queue(r, sid, entry, game_mode, raw):
+                await sio.emit('quick_play_error', {
+                    'requestId': request_id, 'msg': 'أنت بالفعل في البحث',
+                }, to=sid)
+                return
+            try:
+                await search_started(sio, sid, entry)
+                await _cluster_try_match(sio, r, game_mode, raw)
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "تعذرت محاولة المطابقة الفورية؛ سيعيد عامل الطابور المحاولة (mode=%s)",
+                    game_mode,
+                )
+            finally:
+                schedule(game_mode, True)
             return
 
         if not success:

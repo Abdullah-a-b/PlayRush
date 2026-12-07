@@ -12,7 +12,7 @@
    • التحديث فوري (skipWaiting + clients.claim) بلا انتظار.
    ============================================================ */
 
-const VERSION     = 'playrush-v10-offline-guides';
+const VERSION     = 'playrush-v11-offline-warmup';
 const SHELL_CACHE = `${VERSION}-shell`;
 const ASSET_CACHE = `${VERSION}-assets`;
 
@@ -58,6 +58,7 @@ const SHELL = [
     "/css/responsive.css",
     "/css/social_bar.css",
     "/css/theme_styles.css",
+    "/css/warmup.css",
     "/games/career.html",
     "/games/huroof.html",
     "/games/knowledge.html",
@@ -110,6 +111,7 @@ const SHELL = [
     "/js/ui_dialog.js",
     "/js/utils.js",
     "/js/whats_new.js",
+    "/js/warmup.js",
     "/manifest.json",
     "/offline.html",
     "/webfonts/fa-brands-400.woff2",

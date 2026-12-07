@@ -2,9 +2,11 @@
 import asyncio
 import json
 import logging
+import time
 from collections import defaultdict
 from datetime import timedelta
 
+from google.api_core.exceptions import DeadlineExceeded, InternalServerError, ServiceUnavailable
 from sqlalchemy import text
 
 from app.core.shadow_network import network_cases
@@ -32,6 +34,25 @@ def classify_batch(features):
             and all(isinstance(label, str) and label in LABELS for label in labels)):
         return labels
     return None
+
+
+def _classify_with_retry(features):
+    # قرار المراجعة المحلي حُفظ بالفعل. نحاول مرة ثانية فقط للأخطاء العابرة،
+    # ولا نكرر الطلب عند غياب النموذج أو رفضه أو تجاوز الحصة.
+    transient_errors = (TimeoutError, ConnectionError, DeadlineExceeded,
+                        InternalServerError, ServiceUnavailable)
+    for attempt in range(2):
+        try:
+            return classify_batch(features)
+        except transient_errors as exc:
+            if attempt == 0:
+                log.info("AMACS classifier retry after %s", type(exc).__name__)
+                time.sleep(0.5)
+                continue
+            log.warning("AMACS classifier unavailable after retry (%s)", type(exc).__name__)
+        except Exception as exc:
+            log.warning("AMACS classifier unavailable (%s)", type(exc).__name__)
+        return None
 
 
 def run_batch():
@@ -74,11 +95,7 @@ def run_batch():
             features.append(dict(game=outcome.game_mode, alternatives=review.alternatives,
                                  surrender=outcome.surrendered, draw=outcome.winner_id is None, signals=signals))
     # Commit local decisions before any external request. No database locks during inference.
-    try:
-        labels = classify_batch(features)
-    except Exception as exc:
-        log.warning("AMACS classifier unavailable (%s)", type(exc).__name__)
-        return
+    labels = _classify_with_retry(features)
     if labels is not None:
         with SessionLocal.begin() as db:
             for mid, label in zip(ids, labels):

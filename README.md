@@ -48,11 +48,12 @@ python run_dev.py       # http://localhost:8000، مع إعادة تحميل ت�
 
 ### تطبيق أندرويد
 ```bash
-npm install
-npm run cap:add:android     # مرة واحدة فقط
-npm run cap:sync            # ينسخ FrontEnd/ داخل مشروع أندرويد بعد أي تعديل
-npm run cap:open:android    # يفتح المشروع في Android Studio
+npm run android:prepare     # يولّد مشروعًا منفصلًا من الملفات المتتبعة
+# افتح .build/android-workspace/android في Android Studio.
+# لمجلد جديد آخر: npm run android:prepare -- "C:/path/to/new-workspace"
 ```
+
+التهيئة لا تمس مجلد `android/` العامل لديك ولا تنقل مفاتيح التوقيع أو موارد العلامة المحلية غير الموجودة في Git. للبناء تحتاج Android Studio وSDK؛ توقيع APK وفحصه على جهاز حقيقي خطوة منفصلة. افصل عنوان خادم الإنتاج في نسخة الاختبار قبل تشغيلها على شبكة اختبار.
 
 ## النشر
 

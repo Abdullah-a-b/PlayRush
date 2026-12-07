@@ -217,10 +217,10 @@ def register_whoami_events(sio):
             if not revealed or gs.hints_done:
                 # آخر معلومة: نافذة أخيرة ثم كشف الإجابة والانتقال
                 final_wait = gs.FINAL_WINDOW
-                await _emit_reveal_state(room_code, gs, extra={
-                    'hintsJustCompleted': True, 'windowSeconds': final_wait})
                 gs.reveal_started_at = time.time()
                 gs.reveal_wait = final_wait
+                await _emit_reveal_state(room_code, gs, extra={
+                    'hintsJustCompleted': True, 'windowSeconds': final_wait})
                 await asyncio.sleep(final_wait)
                 room = get_room_state(room_code)
                 if not room or not room.get('game_state'):
@@ -250,6 +250,9 @@ def register_whoami_events(sio):
             room["bot_guesses"] = []
             room.pop("bot_hint_count", None)
         gs.start_new_character(char, advance_index=advance)
+        # جهّز ساعة الشخصية قبل أي بث كي تُستعاد الحالة الصحيحة أثناء الاتصال.
+        gs.reveal_started_at = time.time()
+        gs.reveal_wait = gs.HINT_INTERVAL
         await sio.emit('whoami_new_character', {
             'category': '',  # 🙈 حصرية لمساعدة كشف الفئة
             'totalHints': len(char.get('hints', [])),
@@ -770,12 +773,24 @@ async def send_whoami_reconnect_state(sio, room_code: str, sid: str):
     gs = room['game_state']
     if gs.stage in ('waiting', 'finished'):
         return
-    remaining = max(0, getattr(gs, 'reveal_wait', 5) - (time.time() - getattr(gs, 'reveal_started_at', time.time())))
+    now = time.time()
+    remaining = 0
+    answer_remaining = 0
+    if gs.stage == 'revealing':
+        started = getattr(gs, 'reveal_started_at', None)
+        wait = getattr(gs, 'reveal_wait', None)
+        if wait is None:
+            wait = gs.FINAL_WINDOW if gs.hints_done else gs.HINT_INTERVAL
+        elapsed = max(0, now - started) if started is not None else 0
+        remaining = max(0, wait - elapsed)
+    elif gs.stage == 'buzzed':
+        deadline = getattr(gs, 'answer_deadline', None)
+        answer_remaining = max(0, deadline - now) if deadline is not None else 0
     payload = {
         'reconnect': True,
         'stage': gs.stage,
         'windowSeconds': remaining,
-        'answerWindow': max(0, getattr(gs, 'answer_deadline', time.time()) - time.time()),
+        'answerWindow': answer_remaining,
         'hints': gs.revealed_hints(),
         'category': '',  # 🙈 حصرية لمساعدة كشف الفئة
         'hintsDone': gs.hints_done,

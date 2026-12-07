@@ -108,3 +108,17 @@ hr { margin: 25px 0; border: none; border-top: 1px solid rgba(255, 255, 255, 0.1
   border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 8px; color: #fff; font-weight: bold; transition: 0.3s;
 }
 .field-box:focus { border-color: #facc15; box-shadow: 0 0 10px rgba(250, 204, 21, 0.3); outline: none; }
+/* زر حقيقي للتبديل باللمس أو لوحة المفاتيح دون إرسال النموذج. */
+button.toggle-password {
+    display: grid;
+    place-items: center;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+}
+button.toggle-password:focus-visible {
+    outline: 2px solid #facc15;
+    outline-offset: 2px;
+}

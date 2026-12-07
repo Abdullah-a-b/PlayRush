@@ -405,12 +405,8 @@ def register_room_events(sio):
                 # إعادة إرسال حالة البنك للاعب العائد
                 if room['state'] == 'playing' and gs.stage != 'waiting':
                     try:
-                        # لو عاد بـsid جديد: نعيد ربط حالته أولاً
-                        room_sids = {p['sid'] for p in room['players']}
-                        for old in (gs.p1, gs.p2):
-                            if old not in room_sids:
-                                gs.remap_sid(old, sid)
-                                break
+                        # رُبط هذا اللاعب سابقاً بهويته. غياب معرّف الخصم
+                        # أثناء انقطاعه ليس سبباً لنقل حالته للاعب العائد.
                         ps = gs.pstate.get(sid, {})
                         await sio.emit('bank_state', {
                             'safe': gs.safe, 'temp': {sid: ps.get('temp', 0)},
