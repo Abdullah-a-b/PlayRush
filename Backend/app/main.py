@@ -4,7 +4,7 @@ import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from fastapi.middleware.cors import CORSMiddleware
+from app.core.cors import ApiCORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 import socketio
@@ -255,7 +255,7 @@ LOCAL_ORIGIN_REGEX = (
 )
 
 app.add_middleware(
-    CORSMiddleware,
+    ApiCORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_origin_regex=LOCAL_ORIGIN_REGEX,
     allow_credentials=True,
