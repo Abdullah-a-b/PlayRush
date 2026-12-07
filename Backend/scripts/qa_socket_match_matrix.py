@@ -189,4 +189,5 @@ async def main():
     for fault in faults: assert fault not in logs,fault
     print('PASS server trace: no uncaught timer task or reconnect snapshot error',flush=True)
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
