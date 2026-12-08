@@ -10,6 +10,7 @@ const overlays = [
   'android/app/src/main/AndroidManifest.xml',
   'android/app/src/main/java/app/playrush/game/MainActivity.java',
   'android/app/src/main/java/app/playrush/game/RankedPrivacy.java',
+  'android/app/src/main/java/app/playrush/game/PracticeStorage.java',
 ];
 
 function run(command, args, options = {}) {

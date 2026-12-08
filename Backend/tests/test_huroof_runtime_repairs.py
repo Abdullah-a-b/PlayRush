@@ -109,6 +109,39 @@ class HuroofTimerRepairs(unittest.IsolatedAsyncioTestCase):
         env['trigger_new_question'].assert_not_awaited()
 
 
+class HuroofSubmitDedup(unittest.IsolatedAsyncioTestCase):
+    def submit_harness(self):
+        import html
+        gs, room, _, _, env = harness()
+        result = AsyncMock()
+        env.update(html=html, id=lambda _: 8704,
+                   check_payload_safety=lambda _: None, is_temp_banned=lambda _: False,
+                   check_account_rate=AsyncMock(return_value=None),
+                   validate_huroof_answer=lambda *args: None, check_answer=check_answer,
+                   process_answer_result=result)
+        actual_functions({'huroof_submit_answer'}, env)
+        async def submit():
+            await env['huroof_submit_answer'](gs.p2, {'roomCode': 'room', 'answer': 'قط'})
+        return gs, submit, result
+
+    async def test_reused_numeric_object_id_never_discards_a_new_question(self):
+        gs, submit, result = self.submit_harness()
+        await submit()
+        # Simulate the allocator assigning the same address to the next question.
+        gs.current_question = dict(gs.current_question)
+        await submit()
+        self.assertEqual(result.await_count, 2)
+
+    async def test_one_per_question_and_stage_but_permits_the_next_stage(self):
+        gs, submit, result = self.submit_harness()
+        await submit()
+        await submit()
+        self.assertEqual(result.await_count, 1)
+        gs.stage = 'answer_r3'
+        await submit()
+        self.assertEqual(result.await_count, 2)
+
+
 def pool_row(idx, category='حيوانات', difficulty='easy', answer=None):
     return {'id': idx, 'category': category, 'difficulty': difficulty,
             'question_text': f'سؤال رقم {idx}', 'correct_answer': answer or f'قيمة{idx}',

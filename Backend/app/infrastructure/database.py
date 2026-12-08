@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from sqlalchemy import create_engine, pool
+from sqlalchemy import create_engine, inspect, pool, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 from dotenv import load_dotenv
@@ -65,3 +65,32 @@ def register_models():
     from app.domains.notifications import models as _notif_models  # noqa: F401
     from app.domains.games import models as _games_models        # noqa: F401
     from app.domains.wallet import progression_models as _prog_models  # noqa: F401
+
+
+
+def initialize_database(bind=None):
+    """تهيئة هيكل PostgreSQL قبل استقبال الطلبات، مرة متزامنة لكل قاعدة."""
+    if bind is None:
+        bind = engine
+    register_models()
+    with bind.begin() as conn:
+        # checkfirst لا يحمي وحده عندما يفحص عاملان قاعدة جديدة في نفس اللحظة.
+        conn.execute(text("SET LOCAL lock_timeout = '15s'"))
+        conn.execute(text("SET LOCAL statement_timeout = '45s'"))
+        conn.execute(text("SELECT pg_advisory_xact_lock(1886350852, 1)"))
+        Base.metadata.create_all(bind=conn)
+
+        # create_all لا يضيف الأعمدة الناقصة إلى قاعدة قديمة. لا نعد كتابة الأرصدة.
+        columns = {column["name"] for column in inspect(conn).get_columns("users")}
+        if "login_streak" not in columns:
+            conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS login_streak INTEGER DEFAULT 0"))
+        if "last_login_day" not in columns:
+            conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_day VARCHAR DEFAULT ''"))
+
+        conn.execute(text("""CREATE TABLE IF NOT EXISTS player_help_loadout (
+            user_id INTEGER PRIMARY KEY, slots TEXT NOT NULL
+        )"""))
+        conn.execute(text("""CREATE TABLE IF NOT EXISTS player_help_loadout_v2 (
+            user_id INTEGER NOT NULL, game VARCHAR(20) NOT NULL,
+            slots TEXT NOT NULL, PRIMARY KEY (user_id, game)
+        )"""))

@@ -487,21 +487,11 @@ def claim_login_streak(db, user):
     import datetime as _dt
     from sqlalchemy import text as _text
     from app.domains.wallet import economy_config as EC
-    today = _dt.date.today().isoformat()
-    yesterday = (_dt.date.today() - _dt.timedelta(days=1)).isoformat()
-    from sqlalchemy.exc import ProgrammingError
-
-    lookup = _text("SELECT login_streak, last_login_day FROM users WHERE id = :uid")
-    try:
-        row = db.execute(lookup, {"uid": user.id}).fetchone()
-    except ProgrammingError as exc:
-        if getattr(exc.orig, "pgcode", None) != "42703":
-            raise
-        db.rollback()
-        db.execute(_text("ALTER TABLE users ADD COLUMN IF NOT EXISTS login_streak INTEGER DEFAULT 0"))
-        db.execute(_text("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_day VARCHAR DEFAULT ''"))
-        db.commit()
-        row = db.execute(lookup, {"uid": user.id}).fetchone()
+    day = _dt.date.today()
+    today = day.isoformat()
+    yesterday = (day - _dt.timedelta(days=1)).isoformat()
+    row = db.execute(_text("SELECT login_streak, last_login_day FROM users WHERE id = :uid"),
+                     {"uid": user.id}).fetchone()
     if row is None:
         return None
     streak, last_day = (row[0] or 0), (row[1] or '')

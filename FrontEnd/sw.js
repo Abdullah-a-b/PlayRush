@@ -12,7 +12,7 @@
    • التحديث فوري (skipWaiting + clients.claim) بلا انتظار.
    ============================================================ */
 
-const VERSION     = 'playrush-v13-store-offline-reliability';
+const VERSION     = 'playrush-v14-durable-practice';
 const SHELL_CACHE = `${VERSION}-shell`;
 const ASSET_CACHE = `${VERSION}-assets`;
 
@@ -93,6 +93,7 @@ const SHELL = [
     "/js/platform_guide.js",
     "/js/player_profile.js",
     "/js/practice_recovery.js",
+    "/js/practice_slot.js",
     "/js/presence.js",
     "/js/progression_api.js",
     "/js/purify.min.js",

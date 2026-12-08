@@ -11,19 +11,22 @@
         { id: 'expert',   label: 'خبير',   desc: 'نادراً ما يخطئ — تحدٍّ حقيقي',      icon: '👑' },
     ];
 
-    function launch(gameMode, difficulty, forceOffline=false) {
+    async function launch(gameMode, difficulty, forceOffline=false) {
         const offline = forceOffline || !navigator.onLine || window.PRPracticeLobby;
         if (offline && ['huroof','career','whoami','knowledge'].includes(gameMode)) {
             const key='pr.match.local.2.'+gameMode+'.'+difficulty;
             const legacyKey='pr.practice.v1.'+gameMode;
             try {
-                const saved=JSON.parse(localStorage.getItem(key) || 'null');
-                const legacy=JSON.parse(localStorage.getItem(legacyKey) || 'null');
+                const slots=window.PlayRushPracticeSlot;
+                const raw=slots?.usesNative()?await slots.hydrate(key):localStorage.getItem(key);
+                const saved=JSON.parse(raw || 'null');
+                const legacy=slots?.hasValueOrTombstone(key)?null:JSON.parse(localStorage.getItem(legacyKey) || 'null');
                 const resumable=(saved && saved.phase && saved.phase!=='done')
                     || (legacy && !legacy.done && legacy.level===difficulty);
                 if(resumable && !window.confirm('تريد استئناف المباراة المحفوظة؟ اختر إلغاء لبدء مباراة جديدة.')){
-                    localStorage.removeItem(key);
-                    if(legacy?.level===difficulty) localStorage.removeItem(legacyKey);
+                    if(slots?.usesNative())await slots.write(key,null);
+                    else localStorage.removeItem(key);
+                    if(legacy?.level===difficulty)localStorage.removeItem(legacyKey);
                 }
             } catch { /* التلف أو منع التخزين لا يمنع بدء التدريب. */ }
         }
@@ -105,7 +108,9 @@
         practice.textContent = 'تدريب دون اتصال';
         practice.addEventListener('click', event => {
             event.preventDefault();
-            launch(gameMode, 'medium', true);
+            if (box.classList.contains('pr-solo-launching')) return;
+            box.classList.add('pr-solo-launching');
+            return launch(gameMode, 'medium', true);
         });
         practice.style.cssText = 'display:block;text-align:center;color:#d6e6ff;padding:8px';
         box.appendChild(practice);

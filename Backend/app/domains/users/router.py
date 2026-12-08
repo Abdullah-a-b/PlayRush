@@ -190,16 +190,18 @@ def get_my_profile(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    resp = service.build_profile_response(current_user)
-    # 📆 تتابع الدخول اليومي (5→50🪙) — يُمنح مرة يومياً عند فتح المنصة
+    # 📆 تُمنح المكافأة مرة واحدة يوميًا، والرصيد المعروض يشملها فورًا.
+    streak_reward = None
     try:
         from app.domains.wallet.reward_service import claim_login_streak
         streak_reward = claim_login_streak(db, current_user)
-        if streak_reward:
-            if isinstance(resp, dict):
-                resp["login_streak_reward"] = streak_reward
+        db.refresh(current_user, attribute_names=["coins"])
     except Exception as _e:
+        db.rollback()
         print(f"⚠️ [login-streak] {_e}")
+    resp = service.build_profile_response(current_user)
+    if streak_reward:
+        resp["login_streak_reward"] = streak_reward
     return resp
 
 

@@ -13,6 +13,7 @@ public class MainActivity extends BridgeActivity {
         }
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
         registerPlugin(RankedPrivacy.class);
+        registerPlugin(PracticeStorage.class);
         super.onCreate(savedInstanceState);
         getWindow().setBackgroundDrawable(
             new android.graphics.drawable.ColorDrawable(0xff0b1018));

@@ -774,18 +774,22 @@ def register_huroof_events(sio):
 
         if gs.stage not in ['answer_r1', 'answer_r2', 'answer_r3', 'answer_r4']: return
         if sid != gs.buzzed_player: return
-        attempt = (id(gs.current_question), gs.stage)
-        if getattr(gs, '_submitted_attempt', None) == attempt:
+        question = gs.current_question
+        if question is None:
             return
-        gs._submitted_attempt = attempt
+        # احتفظ بمرجع السؤال، لا بعنوانه الرقمي الذي قد يعاد استخدامه لسؤال جديد.
+        previous = getattr(gs, '_submitted_attempt', None)
+        if previous is not None and previous[0] is question and previous[1] == gs.stage:
+            return
+        gs._submitted_attempt = (question, gs.stage)
 
         # الإرسال يلتزم: نبطل مؤقّت الإجابة فوراً (بالإصدار) —
         # يمنع انفجار المهلة أثناء تحكيم AI (≤2ث) ومعالجة النتيجة مرتين.
         gs.state_version += 1
 
-        correct_ans = gs.current_question['answer']
-        accepted_list = gs.current_question['accepted_answers']
-        req_letter = gs.current_question['letter']
+        correct_ans = question['answer']
+        accepted_list = question['accepted_answers']
+        req_letter = question['letter']
 
         # مطابقة الاسم الكامل أو بديل معتمد، دون قبول كلمة عامة كاسم كيان.
         result = check_answer(player_ans, correct_ans, accepted_list, req_letter)

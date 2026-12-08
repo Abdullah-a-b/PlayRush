@@ -5,6 +5,11 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
     const skill=levels[checkpoint.level] || levels.medium;
     const recall=prior=>practiceRecall(game,checkpoint.level,prior);
     const deck=OFFLINE_DECK[game], key='pr.match.local.2.'+game+'.'+checkpoint.level;
+    const slots=window.PlayRushPracticeSlot;
+    function persist(value) {
+        if(slots)return slots.write(key,value);
+        try { if(value===null)localStorage.removeItem(key);else localStorage.setItem(key,value); }catch{}
+    }
     const pick=items=>items[Math.floor(Math.random()*items.length)];
     const norm=x=>String(x||'').trim().toLowerCase().replace(/[\u064b-\u065fـ]/g,'').replace(/[أإآ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/[\s-]+/g,'');
     const send=(event,data)=>socket.listeners(event).slice().forEach(fn=>fn.call(socket,data));
@@ -13,8 +18,8 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
     let state,timer;
     const recovery={sameAnswerWindow:false,replacementQuestion:false};
     let preparing = !checkpoint.live;
-    if(resume)try{state=JSON.parse(localStorage.getItem(key));}catch{}
-    if(resume && !state)try{
+    if(resume)try{state=JSON.parse(slots?slots.read(key):localStorage.getItem(key));}catch{}
+    if(resume && !state && !slots?.hasValueOrTombstone(key))try{
         const legacyKey='pr.practice.v1.'+game;
         const legacy=JSON.parse(localStorage.getItem(legacyKey));
         if(legacy && !legacy.done && legacy.level===checkpoint.level){
@@ -23,13 +28,13 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
             state.turn=['botTurn','botChoose'].includes(state.phase)?1:0;
             if(state.phase==='botTurn')state.phase='play';
             if(state.phase==='botChoose')state.phase='choose';
-            localStorage.setItem(key,JSON.stringify(state));localStorage.removeItem(legacyKey);
+            persist(JSON.stringify(state));localStorage.removeItem(legacyKey);
         }
     }catch{}
     if(!state)state={round:checkpoint.round,points:checkpoint.points.slice(),color:checkpoint.color||'green',seen:[],phase:'new'};
     const color=i=>i===0?state.color:(state.color==='green'?'orange':'green');
     const colors=()=>({[color(0)]:state.points[0],[color(1)]:state.points[1]});
-    function save(){try{localStorage.setItem(key,JSON.stringify(state));}catch{}}
+    function save(){persist(JSON.stringify(state));}
     function after(ms,fn){clearTimeout(timer);deadline=Date.now()+ms;onDeadline=fn;timer=setTimeout(fn,ms);}
     function newRound() {
         state.strikes=[0,0];state.used=[];state.step=0;state.turn=0;state.phase='play';
@@ -55,7 +60,7 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
     const leader=()=>state.points[0]===state.points[1]?null:state.points[0]>state.points[1]?0:1;
     function finish(winner){
         clearTimeout(timer);state.phase='done';
-        try{localStorage.removeItem(key);}catch{}
+        persist(null);
         const sid=winner===null?null:winner===0?me:bot;
         event('match_over',{winner:game==='huroof'?color(winner):sid,winner_sid:sid,
             scores:keyed(state.points), points:game==='huroof'?colors():keyed(state.points)});

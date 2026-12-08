@@ -20,19 +20,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger("playrush")
 
-from app.infrastructure.database import engine, Base, register_models
+from app.infrastructure.database import initialize_database
 
-register_models()
-# إنشاء الجداول بأمان: كل worker يحاول create_all عند الاشتراك
-# checkfirst=True (افتراضي في SQLAlchemy) يمنع UniqueViolation لو
-# worker آخر سبقه وأنشأ الجدول — آمن مع multi-worker
-try:
-    Base.metadata.create_all(bind=engine)
-except Exception as _db_init_err:
-    import logging as _log
-    _log.getLogger("playrush").warning(
-        f"[DB] create_all جزئي (ربما الجداول موجودة بالفعل): {_db_init_err}"
-    )
+# لا نعلن الجاهزية إذا فشلت تهيئة الجداول التي تعتمد عليها الطلبات.
+initialize_database()
 
 from app.domains.users.router import router as auth_router
 from app.domains.wallet.router import router as shop_router

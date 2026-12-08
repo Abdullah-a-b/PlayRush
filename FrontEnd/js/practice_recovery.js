@@ -21,12 +21,17 @@ window.attachPracticeRecovery = function(socket, game) {
         const url=new URL(location.href);
         url.searchParams.set('practice','1');
         history.replaceState(null,'',url);
-        const recovery=window.startEmergencyMatch(socket,game,checkpoint,!active);
-        if(!localRequested)window.showToast?.(recovery?.replacementQuestion
-            ? 'انقطع الاتصال. اللوحة محفوظة؛ هذا سؤال تدريب جديد لنفس الحرف.'
-            : 'انقطع الاتصال. تتابع الآن ضد الكمبيوتر بدون إنترنت.');
-        if(draft && (game!=='huroof' || recovery?.sameAnswerWindow)
-            && field && field.getClientRects().length)field.value=draft;
+        function start() {
+            const recovery=window.startEmergencyMatch(socket,game,checkpoint,!active);
+            if(!localRequested)window.showToast?.(recovery?.replacementQuestion
+                ? 'انقطع الاتصال. اللوحة محفوظة؛ هذا سؤال تدريب جديد لنفس الحرف.'
+                : 'انقطع الاتصال. تتابع الآن ضد الكمبيوتر بدون إنترنت.');
+            if(draft && (game!=='huroof' || recovery?.sameAnswerWindow)
+                && field && field.getClientRects().length)field.value=draft;
+        }
+        const slots=window.PlayRushPracticeSlot;
+        if(!active && slots?.usesNative()) return slots.hydrate(slots.keyFor(game,checkpoint.level)).then(start);
+        start();
     }
     socket.on('solo_started', data=>{active=true;sid=socket.id;color=data.your_color;});
     socket.on('room_joined', data=>{sid=data.your_sid || socket.id;});

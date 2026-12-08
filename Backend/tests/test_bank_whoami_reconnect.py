@@ -1,11 +1,13 @@
 """Regression tests for the Bank countdown and Who Am I reconnect snapshots."""
 
 import ast
+import asyncio
+import sys
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from app.domains.games.bank.engine import BankGameState
 from app.domains.games.reconnect import remap_match_sid, resolve_sid
@@ -21,6 +23,54 @@ def load_handler(path, name, environment):
     handler.decorator_list = []
     exec(compile(ast.Module(body=[handler], type_ignores=[]), path, "exec"), environment)
     return environment[name]
+
+
+class MatchOpeningOrderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_room_acknowledgements_precede_the_first_bank_opening(self):
+        host_ack_started, release_host_ack = asyncio.Event(), asyncio.Event()
+        completed_acks = []
+        start = AsyncMock()
+        game = BankGameState("host", "guest")
+        room = {"state": "starting", "type": "public", "game_state": game, "game_mode": "bank",
+                "players": [{"sid": "host", "name": "Host", "color": "green", "user_id": 1},
+                            {"sid": "guest", "name": "Guest", "color": "orange", "user_id": 2}]}
+
+        async def emit(event, payload, *, to=None, room=None):
+            if event != "room_joined":
+                return
+            if to == "host":
+                host_ack_started.set()
+                await release_host_ack.wait()
+            completed_acks.append(to)
+
+        mocked_imports = {
+            "app.domains.games.sockets.lobby": SimpleNamespace(presence_delta=AsyncMock()),
+            "app.domains.users.friends": SimpleNamespace(
+                is_blocked_between=lambda *_: False, i_blocked_them=lambda *_: False,
+                are_friends=lambda *_: False, get_pending_requests=lambda *_: []),
+            "app.domains.games.help_policy": SimpleNamespace(freeze_match_loadouts=lambda *_: None),
+            "app.domains.games.bank.events": SimpleNamespace(trigger_bank_start=start),
+        }
+        sio = SimpleNamespace(emit=emit, enter_room=AsyncMock())
+        handler = load_handler(
+            "app/domains/games/sockets/room_events.py", "handle_join_room",
+            {"asyncio": asyncio, "sio": sio, "get_room_state": lambda _: room,
+             "verify_socket_token": lambda token: (SimpleNamespace(id=1 if token == "host" else 2,
+                 player_name=token.title(), avatar=""), SimpleNamespace(close=lambda: None)),
+             "get_clean_avatar": lambda avatar, name: avatar, "join_room": lambda *a, **kw: (True, "joined"),
+             "connected_players": {}, "get_player_full_stats": AsyncMock(return_value=None)})
+        with patch.dict(sys.modules, mocked_imports):
+            host = asyncio.create_task(handler("host", {"room_code": "BANK", "token": "host"}))
+            try:
+                await asyncio.wait_for(host_ack_started.wait(), 2)
+                await handler("guest", {"room_code": "BANK", "token": "guest"})
+                self.assertEqual(completed_acks, ["guest"])
+                start.assert_not_awaited()
+            finally:
+                release_host_ack.set()
+                await host
+        self.assertEqual(completed_acks, ["guest", "host"])
+        start.assert_awaited_once_with(sio, "BANK")
 
 
 class BankTimerReconnectTests(unittest.IsolatedAsyncioTestCase):
