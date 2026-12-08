@@ -10,7 +10,7 @@ class PublishedAppRelease(TestCase):
     def test_defaults_point_to_current_public_apk_without_forcing_an_upgrade(self):
         with patch.dict(os.environ, {}, clear=True):
             release = app_release()
-        self.assertEqual(release["latest"], "1.3.38")
+        self.assertEqual(release["latest"], "1.3.39")
         self.assertEqual(release["min_supported"], "0.0.0")
         self.assertIn("103A0tssrH_XHg8CxUWLfOEhPS_py8TIF", release["url"])
         # The real download button and API default must retain the same file ID.

@@ -1,7 +1,7 @@
 """Default Android distribution metadata for the last APK actually published."""
 import os
 
-PUBLISHED_APK_VERSION = "1.3.38"
+PUBLISHED_APK_VERSION = "1.3.39"
 PUBLISHED_APK_URL = "https://drive.google.com/file/d/103A0tssrH_XHg8CxUWLfOEhPS_py8TIF/view"
 
 
