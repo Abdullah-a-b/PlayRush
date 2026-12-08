@@ -46,22 +46,22 @@
         return null;
     }
 
-    function openLink(url) {
+    async function openLink(url) {
         // نجرّب عدة طرق بالترتيب — بعض WebViews القديمة تحجب بعضها
         try {
             var B = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Browser;
-            if (B && B.open) { B.open({ url: url }); return; }
+            if (B && B.open) { await B.open({ url: url }); return; }
         } catch (e) {}
         try {
             var w = window.open(url, '_system');
             if (w) return;
         } catch (e) {}
-        try { window.open(url, '_blank'); } catch (e) {}
+        try { if (window.open(url, '_blank')) return; } catch (e) {}
         // الملاذ الأخير: التنقّل المباشر
         try { window.location.href = url; } catch (e) {}
     }
 
-    function show(info, mandatory) {
+    function show(info, mandatory, unknownVersion) {
         if (document.getElementById('prUpdateBox')) return;
 
         var overlay = document.createElement('div');
@@ -77,17 +77,23 @@
             'color:#f3e9ff;text-align:center;font-family:inherit;' +
             'box-shadow:0 18px 50px rgba(0,0,0,.6);';
 
-        var notes = info.notes ? '<p style="font-size:.88rem;color:#cbb8e6;margin:0 0 14px;">'
-                                 + info.notes + '</p>' : '';
         box.innerHTML =
             '<div style="font-size:2rem;margin-bottom:6px;">⬆️</div>' +
             '<h3 style="margin:0 0 8px;color:#ffe14d;font-size:1.05rem;">' +
-              (mandatory ? 'تحديث ضروري' : 'يتوفّر تحديث جديد') + '</h3>' +
+              (mandatory ? 'تحديث ضروري' : unknownVersion ? 'تنزيل PlayRush' : 'يتوفّر تحديث جديد') + '</h3>' +
             '<p style="margin:0 0 10px;font-size:.94rem;line-height:1.6;">' +
               (mandatory
                 ? 'نسختك الحالية لم تعد مدعومة. حمّل النسخة الجديدة للمتابعة.'
-                : 'نسخة أحدث من PlayRush متاحة الآن.') +
-            '</p>' + notes;
+                : unknownVersion
+                  ? 'تعذّر التحقق من إصدارك. تقدر تواصل أو تحمّل النسخة المتاحة.'
+                  : 'نسخة أحدث من PlayRush متاحة الآن.') +
+            '</p>';
+        if (info.notes) {
+            var notes = document.createElement('p');
+            notes.style.cssText = 'font-size:.88rem;color:#cbb8e6;margin:0 0 14px;';
+            notes.textContent = info.notes;
+            box.appendChild(notes);
+        }
 
         var dl = document.createElement('button');
         dl.textContent = '📥 تحميل التحديث';
@@ -95,7 +101,7 @@
             'width:100%;padding:13px;border:none;border-radius:12px;font-family:inherit;' +
             'font-weight:800;font-size:1rem;cursor:pointer;' +
             'background:linear-gradient(180deg,#ffd93d,#f0a500);color:#2a0d40;';
-        dl.onclick = function () { openLink(info.url); };
+        dl.onclick = function () { return openLink(info.url); };
         box.appendChild(dl);
 
         // رابط ظاهر يمكن نسخه — ملاذ أخير لو فشلت كل طرق الفتح
@@ -141,21 +147,13 @@
             info = await res.json();
         } catch (e) { return; }                  // بلا إنترنت — لا نزعج المستخدم
 
-        if (!info || !info.url) return;
+        if (!info || !info.latest || !info.url) return;
+        try { if (new URL(info.url).protocol !== 'https:') return; } catch (e) { return; }
 
-        // لو تعذّر معرفة الإصدار المثبَّت (إضافة App غير متوفرة في نسخة
-        // قديمة)، نفترض أنها قديمة ونعرض التنبيه إن كان هناك حدّ أدنى
-        // مطلوب — فالهدف إيصال رابط التحميل لمن لا يستطيع التحديث تلقائياً.
-        if (!current) {
-            if (info.min_supported && info.min_supported !== '0.0.0') {
-                show(info, true);                 // إلزامي مع زر التحميل
-            }
-            return;
-        }
-
-        var mandatory = cmp(current, info.min_supported) < 0;
-        var outdated  = cmp(current, info.latest) < 0;
-        if (!outdated) return;
+        // لا نمنع الدخول إلا إذا كانت النسخة المثبّتة معروفة وأقل من الحد.
+        var mandatory = !!current && cmp(current, info.min_supported) < 0;
+        var outdated = !!current && cmp(current, info.latest) < 0;
+        if (current && !outdated && !mandatory) return;
 
         if (!mandatory) {
             try {
@@ -163,7 +161,7 @@
                 if (Date.now() - last < SNOOZE_MS) return;   // أجّله المستخدم اليوم
             } catch (e) {}
         }
-        show(info, mandatory);
+        show(info, mandatory, !current);
     }
 
     if (document.readyState === 'loading') {

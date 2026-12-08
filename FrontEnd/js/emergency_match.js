@@ -11,6 +11,7 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
     const event=(name,data)=>send(game+'_'+name,data);
     const keyed=values=>({[me]:values[0],[bot]:values[1]});
     let state,timer;
+    const recovery={sameAnswerWindow:false,replacementQuestion:false};
     let preparing = !checkpoint.live;
     if(resume)try{state=JSON.parse(localStorage.getItem(key));}catch{}
     if(resume && !state)try{
@@ -42,15 +43,20 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
             state.selected=Math.floor(Math.random()*25);
         }else{
             let options=deck.map((_,i)=>i).filter(i=>!state.seen.includes(i));
-            if(!options.length){state.seen=[];options=deck.map((_,i)=>i);}
+            if(!options.length){
+                // في ألعاب التلميحات لا نعيد بطاقة مكشوفة لمجرد استمرار التعادل.
+                if(game==='career'||game==='whoami')return finish(leader());
+                state.seen=[];options=deck.map((_,i)=>i);
+            }
             state.index=pick(options);state.seen.push(state.index);
         }
         present(true);
     }
+    const leader=()=>state.points[0]===state.points[1]?null:state.points[0]>state.points[1]?0:1;
     function finish(winner){
         clearTimeout(timer);state.phase='done';
         try{localStorage.removeItem(key);}catch{}
-        const sid=winner===0?me:bot;
+        const sid=winner===null?null:winner===0?me:bot;
         event('match_over',{winner:game==='huroof'?color(winner):sid,winner_sid:sid,
             scores:keyed(state.points), points:game==='huroof'?colors():keyed(state.points)});
     }
@@ -64,7 +70,7 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
         after(1800,advanceRound);
     }
     function advanceRound(){
-        if(state.phase==='ending')return finish(state.points[0]>state.points[1]?0:1);
+        if(state.phase==='ending')return finish(leader());
         state.round++;newRound();
     }
     function connectedPath(owner){
@@ -99,9 +105,15 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
         }else if(id==='count_letters')result.count=norm(q.a).length;
         else {
             if(!onDeadline)return;
-            const end=state.phase==='play'?questionDeadline:deadline;
-            result.new_total=Math.max(0,Math.ceil((end-Date.now())/1000))+10;
-            after(deadline-Date.now()+10000,onDeadline);
+            const waiting=state.phase==='play';
+            const remaining=(waiting?questionDeadline:deadline)-Date.now();
+            if(!Number.isFinite(remaining)||remaining<=0)return;
+            result.new_total=Math.ceil((remaining+10000)/1000);
+            if(waiting){
+                questionDeadline+=10000;
+                // نمدد فرصة اللاعب فقط، لا نؤخر البوت إذا كان سيضغط الجرس.
+                if(onDeadline===expireLetterQuestion)after(remaining+10000,expireLetterQuestion);
+            }else after(remaining+10000,onDeadline);
         }
         state.aidsUsed.push(id);save();event('help_result',result);
     }
@@ -149,7 +161,7 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
     function showBoard(initial){
         if(initial){
             event('new_round_started',{turn:me});
-            event('board_init',{board:state.cells.map(c=>({letter:deck[c.q].a[0],color:c.owner===null?null:color(c.owner)}))});
+            event('board_init',{board:state.cells.map(c=>({letter:c.letter ?? deck[c.q].a[0],color:c.owner===null?null:color(c.owner)}))});
         }
         event('turn_changed',{turn_sid:state.turn?bot:me,turn_color:color(state.turn)});
         if(state.phase==='choose'){
@@ -157,13 +169,14 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
             return;
         }
         const q=deck[state.cells[state.selected].q];
-        event('hex_locked',{hexIndex:state.selected,letter:q.a[0]});
+        event('hex_locked',{hexIndex:state.selected,letter:state.cells[state.selected].letter ?? q.a[0]});
         questionDeadline=Date.now()+30000;
         event('new_question',{timer:30,questionData:{question:q.q}});
         if(state.phase==='typing'){event('buzzed',{sid:me,time:10});after(10000,()=>letterMiss(''));return;}
         if(Math.random()<recall(skill))after(4500+(1-skill)*5000+Math.random()*4500,botAnswer);
-        else after(30000,()=>letterMiss(''));
+        else after(30000,expireLetterQuestion);
     }
+    function expireLetterQuestion(){letterMiss('');}
     function letterMiss(text){
         event('answer_result',{correct:false,hexIndex:state.selected,answer:text});
         if(text && Math.random()<recall(skill)){state.phase='feedback';after(2300,botAnswer);return;}
@@ -206,7 +219,7 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
         const card=deck[state.index], clues=card.clues.slice(0,state.step+1);
         const data={charIndex:state.round,playerIndex:state.round,totalCharacters:5,totalPlayers:5,
             scores:keyed(state.points),strikes:keyed(state.strikes),pointsIfAnswer:points(),windowSeconds:8,
-            hints:clues,clubs:clues.map(name=>({name})),totalHints:card.clues.length};
+            hints:clues,clubs:clues.map(name=>({name})),totalHints:card.clues.length,tiebreaker:state.round>5};
         if(initial)event(game==='career'?'new_player':'new_character',data);
         event('reveal_state',data);
         if(state.phase==='typing'){event('buzzed',{sid:me,answerWindow:10});after(10000,()=>clueResult(0,false));return;}
@@ -216,7 +229,12 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
                 after(1400,()=>clueResult(1,true));return;
             }
             if(state.step+1<card.clues.length){state.step++;present(false);}
-            else{event('reveal_answer',{name:card.answers[0],playerName:card.answers[0]});after(1700,newRound);}
+            else{
+                event('reveal_answer',{name:card.answers[0],playerName:card.answers[0]});
+                // كل بطاقة تُحسب في تدريب مسيرة لاعب. «من أنا؟» تستبدل البطاقة بلا نقطة.
+                if(game==='career')nextRound(null,0);
+                else{state.phase='replace';save();after(1700,newRound);}
+            }
         });
     }
     function present(initial){
@@ -258,11 +276,14 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
             const cells=checkpoint.board.map((c,i)=>{
                 const candidates=deck.map((q,n)=>norm(q.a)[0]===norm(c.letter)[0]?n:null).filter(n=>n!==null);
                 const exact=candidates.find(n=>deck[n].q===checkpoint.question && i===checkpoint.selected);
-                return {q:exact??pick(candidates),owner:c.color===color(0)?0:c.color===color(1)?1:null};
+                return {q:exact??pick(candidates),letter:c.letter,owner:c.color===color(0)?0:c.color===color(1)?1:null};
             });
             if(cells.every(c=>c.q!==undefined)){
                 Object.assign(state,{cells,step:0,used:[],strikes:[0,0],turn:checkpoint.turn||0,selected:checkpoint.selected,phase:checkpoint.selected==null?'choose':'play'});
-                if(checkpoint.typing && deck[cells[state.selected]?.q]?.q===checkpoint.question)state.phase='typing';
+                const resumedQuestion=deck[cells[state.selected]?.q]?.q;
+                recovery.sameAnswerWindow=Boolean(checkpoint.typing && resumedQuestion && resumedQuestion===checkpoint.question);
+                recovery.replacementQuestion=Boolean(checkpoint.question && resumedQuestion && resumedQuestion!==checkpoint.question);
+                if(recovery.sameAnswerWindow)state.phase='typing';
             }
         }else{
             const matches=deck.map((c,i)=>(game==='knowledge'?c.q===checkpoint.question:clues?.length && clues.every((h,j)=>c.clues[j]===h))?i:null).filter(i=>i!==null);
@@ -287,6 +308,7 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
         if(state.phase==='done')return;
         if(state.phase==='new')newRound();
         else if(['ending','between'].includes(state.phase))advanceRound();
+        else if(state.phase==='replace')newRound();
         else {if(state.phase==='botTyping')state.phase='play';present(true);}
     }
     if(preparing){
@@ -303,4 +325,5 @@ window.startEmergencyMatch = function(socket, game, checkpoint, resume) {
     }else begin();
     const exit=document.getElementById('backToLobbyBtn') || document.querySelector('#winMessageOverlay button[onclick]');
     exit?.addEventListener('click',e=>{e.stopImmediatePropagation();location.assign('../categories.html?practice=1');},true);
+    return recovery;
 };

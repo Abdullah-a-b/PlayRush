@@ -3,7 +3,7 @@
   'use strict';
   window.CURRENT_GAME = 'whoami';
 
-  const socket = io(API_URL, { transports: ['websocket', 'polling'], upgrade: true });
+  const socket = io(API_URL, { transports: ['websocket', 'polling'], upgrade: true, tryAllTransports: true });
   window.attachPracticeRecovery(socket, 'whoami');
   socket.on('practice_ready', done => {
     _readyShown = true;
@@ -480,6 +480,7 @@ socket.on('room_joined', (data) => {
   });
 
   socket.on('whoami_match_over', (d) => {
+    if (typeof Swal !== 'undefined') Swal.close();
     stopRevealBar();
     clearInterval(answerCountdown);
     buzzBtn.disabled = true;

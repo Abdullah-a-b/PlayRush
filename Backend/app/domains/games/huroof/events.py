@@ -18,6 +18,7 @@ from app.domains.games.models import Question
 from app.domains.users.models import User
 from app.domains.games.core_manager import get_room_state, rooms
 from app.domains.games.huroof.engine import HuroofGameState
+from app.domains.games.room_policy import is_ranked_room
 from app.domains.wallet.reward_service import record_match_result
 from app.infrastructure.telegram_bot import send_secret_to_mobile
 
@@ -544,18 +545,19 @@ def register_huroof_events(sio):
                         # معامل مكافحة التواطؤ من user_ids الغرفة
 
                         # في thread — لا يحجب event loop
-                        await asyncio.to_thread(
-                            record_match_result, winner_player, loser_player,
-                            room.get('game_mode', 'huroof'), extra={
-                                'winner_rounds': gs.points[player_color],
-                                'loser_rounds':  gs.points[loser_color],
-                                'friendly': room.get('type') == 'friendly',
-                            })
+                        if is_ranked_room(room):
+                            await asyncio.to_thread(
+                                record_match_result, winner_player, loser_player,
+                                room.get('game_mode', 'huroof'), extra={
+                                    'winner_rounds': gs.points[player_color],
+                                    'loser_rounds':  gs.points[loser_color],
+                                    'friendly': room.get('type') == 'friendly',
+                                })
 
-                        # مباراة مكتملة بشرف للطرفين  تعافي السمعة
-                        from app.domains.games.leaver_penalty import record_clean_match
-                        for _uid in (room.get('user_ids') or {}).values():
-                            record_clean_match(_uid)
+                            # مباراة مكتملة بشرف للطرفين  تعافي السمعة
+                            from app.domains.games.leaver_penalty import record_clean_match
+                            for _uid in (room.get('user_ids') or {}).values():
+                                record_clean_match(_uid)
 
                         await sio.emit('huroof_match_over', {
                             'winner': player_color,
@@ -1227,45 +1229,44 @@ def register_huroof_events(sio):
 
     @sio.event
     async def huroof_surrender(sid, data):
-        room_code = data.get('roomCode')
+        room_code = (data or {}).get('roomCode')
         room = get_room_state(room_code)
-        
-        if room:
-            winner_color = 'orange' if room['players'][0]['sid'] == sid else 'green'
-            
-            loser_player = next((p for p in room['players'] if p['sid'] == sid), None)
-            winner_player = next((p for p in room['players'] if p['sid'] != sid), None)
+        if not room or room.get('state') != 'playing':
+            return
+        players = room.get('players', [])
+        loser_player = next((p for p in players if p['sid'] == sid), None)
+        winner_player = next((p for p in players if p['sid'] != sid), None)
+        if not loser_player or not winner_player:
+            return
+
+        # نغلق النتيجة قبل أول await: النقر المتكرر لا يعيد التسجيل أو عقوبة الخروج.
+        room['state'] = 'finished'
+        if room.get('game_state'):
+            room['game_state'].state_version += 9999
+        winner_color = winner_player.get('color') or ('orange' if players[0] is loser_player else 'green')
+        is_friendly = room.get('type') == 'friendly'
+        ranked = is_ranked_room(room)
+        if ranked:
             await asyncio.to_thread(
                 record_match_result, winner_player, loser_player, room.get('game_mode', 'huroof'),
-                extra={'reason': 'surrender',
-                       'friendly': room.get('type') == 'friendly'})
+                extra={'reason': 'surrender', 'friendly': is_friendly})
 
-            # عقوبة الانسحاب المتكرر (للمنسحب) + مكافأة الفائز (سلوك جيد)
-            # المباريات الودية لا تُطبّق عقوبة انسحاب (صفر مخاطر)
-            is_friendly = room.get('type') == 'friendly'
+        if ranked:
+            from app.domains.games.leaver_penalty import record_leave, record_clean_match
             user_ids_map = room.get('user_ids') or {}
             loser_uid = user_ids_map.get(sid)
-            winner_uid = user_ids_map.get(winner_player['sid']) if winner_player else None
-            from app.domains.games.leaver_penalty import record_leave, record_clean_match
-            if loser_uid and not is_friendly:
+            winner_uid = user_ids_map.get(winner_player['sid'])
+            if loser_uid:
                 pen = record_leave(loser_uid)
                 if pen['action'] != 'none':
                     await sio.emit('leaver_penalty', {'msg': pen['msg'], 'action': pen['action']}, to=sid)
-            if winner_uid and not is_friendly:
+            if winner_uid:
                 record_clean_match(winner_uid)
 
-            await sio.emit('show_winner', {'color': winner_color, 'reason': 'surrender'}, room=room_code)
-            
-            room['state'] = 'finished'
-            if room.get('game_state'):
-                room['game_state'].state_version += 9999 
-            
-            await return_players_to_lobby(sio, room)
-            
-            if room_code in rooms:
-                del rooms[room_code]
-                print(f" تم حذف الغرفة {room_code} نهائياً من الذاكرة.")
-        
+        await sio.emit('show_winner', {'color': winner_color, 'reason': 'surrender'}, room=room_code)
+        await return_players_to_lobby(sio, room)
+        rooms.pop(room_code, None)
+
     @sio.event
     async def join_party_mode(sid, data):
         # تم استيراد المتغيرات من ملف الحالة المركزية (سننشئه في الخطوة التالية)

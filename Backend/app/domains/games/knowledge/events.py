@@ -18,6 +18,7 @@ import secrets
 import time
 
 from app.domains.games.core_manager import get_room_state, rooms
+from app.domains.games.room_policy import is_ranked_room
 from app.domains.wallet.reward_service import record_match_result
 from app.core.text_processor import normalize_arabic
 from app.domains.games import trained_bot
@@ -529,7 +530,7 @@ def register_knowledge_events(sio):
             if wp is None:
                 wp = players[0]  # ملاذ أخير: لا نفقد التسجيل
         lp = next((p for p in players if p is not wp), None)
-        if wp and lp and not room.get('is_solo'):
+        if wp and lp and is_ranked_room(room):
             try:
                 extra = {'winner_score': gs.points.get(winner_sid, 0),
                          'loser_score': gs.points.get(lp['sid'], 0),
@@ -539,7 +540,7 @@ def register_knowledge_events(sio):
                 await asyncio.to_thread(record_match_result, wp, lp, 'knowledge', extra=extra)
             except Exception as e:
                 print(f" [knowledge] تسجيل: {e}")
-        elif not room.get('is_solo'):
+        elif is_ranked_room(room):
             print(f" [knowledge] تعذّر تحديد الفائز/الخاسر — لم تُسجّل "
                   f"(winner_sid={winner_sid} players={[p['sid'] for p in players]})")
         # نسجّل أسئلة هذه المباراة كـ"مُشاهَدة" لكل لاعب (منع التكرار مستقبلاً)

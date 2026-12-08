@@ -1,37 +1,47 @@
 import asyncio
 from app.sockets.state import connected_players, game_lobby_players, disconnect_timers
+from app.sockets.disconnect_grace import (cancel_room_graces, disconnect_result,
+                                         forget_disconnect_grace)
 from app.domains.games.core_manager import leave_room, get_room_state, rooms
+from app.domains.games.room_policy import is_ranked_room
 from app.domains.wallet.reward_service import record_match_result
 from app.domains.games.sockets.lobby import return_players_to_lobby, presence_delta # نستوردها من ملف اللوبي
 
 def register_connection_events(sio):
     async def handle_disconnection_timeout(room_code, old_sid):
+        task = asyncio.current_task()
         try:
             await asyncio.sleep(30)
             room = get_room_state(room_code)
-            if room and room.get('state') == 'playing':
-                missing_player = next((p for p in room['players'] if p.get('old_sid') == old_sid and p.get('sid') is None), None)
-                if missing_player:
-                    print(f"⏰ [Timeout] إعلان فوز الخصم في الغرفة {room_code}.")
-                    winner_player = next((p for p in room['players'] if p.get('old_sid') != old_sid), None)
-                    winner_color = winner_player['color'] if winner_player else 'green'
-                    await asyncio.to_thread(
-                        record_match_result, winner_player, missing_player, room.get('game_mode', 'huroof'),
-                        extra={'reason': 'surrender',
-                               'friendly': room.get('type') == 'friendly'})
-                    await sio.emit('show_winner', {'color': winner_color, 'reason': 'surrender'}, room=room_code)
-                    room['state'] = 'finished'
-                    if room.get('game_state'): room['game_state'].state_version += 9999
-                    await return_players_to_lobby(sio, room)
-                    if room_code in rooms: del rooms[room_code]
+            if not room or room.get('state') != 'playing':
+                return
+            missing = next((p for p in room['players']
+                            if p.get('old_sid') == old_sid and p.get('sid') is None), None)
+            if not missing:
+                return
+            winner = next((p for p in room['players'] if p is not missing), None)
+            mode = room.get('game_mode', 'huroof')
+            # اقفل الحالة ومؤقتاتها قبل كتابة النتيجة كي لا تتسابق نهايتان.
+            room['state'] = 'finished'
+            gs = room.get('game_state')
+            if gs:
+                gs.state_version += 9999
+                gs.stage = 'finished'
+            cancel_room_graces(room_code, except_task=task)
+            if winner and is_ranked_room(room):
+                await asyncio.to_thread(record_match_result, winner, missing, mode,
+                                        extra={'reason': 'surrender'})
+            event, payload = disconnect_result(mode, room, winner)
+            await sio.emit(event, payload, room=room_code)
+            await return_players_to_lobby(sio, room)
+            if rooms.get(room_code) is room:
+                rooms.pop(room_code, None)
         except asyncio.CancelledError:
-            # طبيعي لو لاعب رجع وألغينا الـ timer
-            pass
+            pass  # عاد اللاعب قبل انقضاء المهلة
         except Exception as e:
             print(f" [Timeout handler] {type(e).__name__}: {e}")
         finally:
-            # تنظيف الـ entry لمنع تراكم disconnect_timers
-            disconnect_timers.pop(room_code, None)
+            forget_disconnect_grace(room_code, old_sid, task)
 
     @sio.event
     async def connect(sid, environ):
@@ -93,15 +103,10 @@ def register_connection_events(sio):
     async def _room_disconnect(sid):
         room_code, room = leave_room(sid)
         if room_code and room and room.get('state') == 'playing':
+            key = (room_code, sid)
+            if key not in disconnect_timers:
+                disconnect_timers[key] = asyncio.create_task(handle_disconnection_timeout(room_code, sid))
             await sio.emit('opponent_disconnected', {'msg': 'انقطع اتصال الخصم، ننتظر عودته...'}, room=room_code)
-            # الانقطاع لا يوقف مؤقت المباراة؛ وقتها يستمر على الخادم.
-
-            # إصلاح task leak: نلغي أي timer قديم لنفس الغرفة قبل إنشاء جديد
-            old_timer = disconnect_timers.get(room_code)
-            if old_timer and not old_timer.done():
-                old_timer.cancel()
-
-            disconnect_timers[room_code] = asyncio.create_task(handle_disconnection_timeout(room_code, sid))
 
     # نسجّل المسار كمعالج لإشعارات الانقطاع القادمة من workers أخرى
     from app.core import cluster as _cluster_reg

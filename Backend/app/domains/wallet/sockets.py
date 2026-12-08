@@ -125,23 +125,29 @@ def register_store_events(sio):
 
     @sio.on('purchase_item')
     async def purchase_item(sid, data):
-        token = (data or {}).get('token')
-        user, db = verify_socket_token(token)
-        if not user: return
-        try:
-            item = find_item((data or {}).get('itemId'))
-            if not item:
-                await sio.emit('purchase_result', {'ok': False, 'msg': 'العنصر غير موجود'}, to=sid); return
-            from app.domains.wallet.purchase_service import purchase
-            result = purchase(db, user.id, item, data.get("requestId"))
-            if not result['ok']:
-                await sio.emit('purchase_result', dict(result, itemId=item['id'], requestId=data.get('requestId')), to=sid)
-                return
+        data = data if isinstance(data, dict) else {}
+        item_id = data.get('itemId')
+        request_id = data.get('requestId')
+        identity = {'itemId': item_id, 'requestId': request_id}
+        user, db = verify_socket_token(data.get('token'))
+        if not user:
             await sio.emit('purchase_result', {
-                'ok': True, 'msg': f"تم شراء {item['name']} ✅", 'itemId': item['id'],
-                'requestId': data.get('requestId'), 'category': item['category'], 'asset': item.get('asset'),
-                'wallet': result['wallet'], 'receipt_wallet': result['receipt_wallet'],
+                **identity, 'ok': False, 'retryable': True, 'msg': 'سجّل الدخول مجددًا للتحقق من الشراء',
             }, to=sid)
+            return
+        try:
+            item = find_item(item_id)
+            if not item:
+                await sio.emit('purchase_result', {
+                    **identity, 'ok': False, 'msg': 'العنصر غير موجود',
+                }, to=sid)
+                return
+            from app.domains.wallet.purchase_service import purchase
+            result = purchase(db, user.id, item, request_id)
+            if result['ok']:
+                result.update(msg=f"تم شراء {item['name']} ✅", category=item['category'],
+                              asset=item.get('asset'))
+            await sio.emit('purchase_result', {**identity, **result}, to=sid)
         finally:
             db.close()
 

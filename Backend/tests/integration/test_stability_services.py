@@ -195,6 +195,52 @@ else:
             self.assertEqual(last_result(room["code"], self.ids[0])["status"], "settled" if settled else "cancelled")
             self.assertEqual(get_quantity(self.ids[0], "test_recovery"), before-int(settled))
 
+    def test_a_failed_refund_does_not_block_other_expired_matches(self):
+        from datetime import datetime, timedelta
+        from sqlalchemy import text
+        from sqlalchemy.orm import Session
+        from app.domains.games.match_recovery import register, maintain, last_result
+        from app.domains.games.models import ActiveMatchMember, MatchCancellationNotice, PublicMatchLease
+        from app.domains.users.models import User
+        from app.domains.wallet.help_inventory import add_help, consume_help, get_quantity
+
+        with self.db.begin() as db:
+            users = [User(email=uuid.uuid4().hex+"@test.invalid", is_verified=True) for _ in range(2)]
+            db.add_all(users)
+            db.flush()
+            other = [u.id for u in users]
+        mids = [uuid.uuid4().hex for _ in range(2)]
+        codes = [mid[:10] for mid in mids]
+        for i, ids in enumerate((self.ids, other)):
+            register({"code": codes[i], "players": [{"user_id": uid} for uid in ids]}, mids[i])
+            add_help(ids[0], "recovery_test", 1)
+            self.assertTrue(consume_help(ids[0], "recovery_test", mids[i]))
+            with self.db.begin() as db:
+                db.get(PublicMatchLease, mids[i]).heartbeat = datetime.utcnow()-timedelta(days=2-i)
+        original = Session.execute
+
+        def execute(db, statement, params=None, *args, **kwargs):
+            if params and params.get("uid") == self.ids[0] and params.get("hid") == "recovery_test":
+                return original(db, text("SELECT 1 / 0"))
+            return original(db, statement, params, *args, **kwargs)
+
+        with patch.object(Session, "execute", execute):
+            with self.assertLogs("app.domains.games.match_recovery", level="ERROR"):
+                maintain([])
+        self.assertEqual(last_result(codes[0], self.ids[0]), {})
+        self.assertEqual(last_result(codes[1], other[0]), {"status": "cancelled"})
+        with self.db() as db:
+            self.assertIsNotNone(db.get(ActiveMatchMember, self.ids[0]))
+            self.assertIsNone(db.get(ActiveMatchMember, other[0]))
+            self.assertIsNone(db.get(MatchCancellationNotice, mids[0]))
+            self.assertIsNotNone(db.get(MatchCancellationNotice, mids[1]))
+        self.assertEqual(get_quantity(other[0], "recovery_test"), 1)
+        maintain([])
+        maintain([])
+        self.assertEqual(last_result(codes[0], self.ids[0]), {"status": "cancelled"})
+        self.assertEqual(get_quantity(self.ids[0], "recovery_test"), 1)
+        self.assertEqual(get_quantity(other[0], "recovery_test"), 1)
+
     def test_recovery_and_settlement_race_at_expiry(self):
         from threading import Barrier
         from datetime import datetime, timedelta
@@ -374,7 +420,7 @@ else:
                 await client.rpush(prefix,json.dumps(e))
             socket=AsyncMock()
             def make_room(a,b,mode,code):
-                return code,[a,b],{}
+                return {"code": code},[a,b],{}
             with patch.object(mm,"create_match_room",side_effect=make_room) as create:
                 await asyncio.gather(*(mm._cluster_try_match(socket,client,case) for _ in range(3)))
                 self.assertEqual(create.call_count,1)
@@ -416,7 +462,7 @@ else:
             sock.emit.assert_not_awaited()
             await client.delete(lock)
             # Only the oldest and newest have real, eligible database accounts.
-            with patch.object(mm,"create_match_room",side_effect=lambda a,b,m,c:(c,[a,b],{})):
+            with patch.object(mm,"create_match_room",side_effect=lambda a,b,m,c:({"code": c},[a,b],{})):
                 await mm._cluster_try_match(sock,client,mode)
             self.assertEqual(sock.emit.await_count,2)
             self.assertEqual(await client.llen(queue),198)

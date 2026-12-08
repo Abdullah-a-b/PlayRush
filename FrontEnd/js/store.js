@@ -20,6 +20,42 @@
                  level: 0, help_inventory: {}, owned_cosmetics: [] };
   let _activeTab = 'help';
   let _loaded = false;
+  const _activePurchases = new Map();
+  let _purchaseAccount;
+
+  function _syncPurchaseAccount() {
+    const token = _token();
+    if (_purchaseAccount?.token === token) return;
+    window.ProgressionAPI?.purchaseAccount()
+      .then(account => {
+        if (account.token !== _token()) return;
+        _purchaseAccount = account;
+        renderStore();
+      })
+      .catch(() => {});
+  }
+
+  function _accountScope() {
+    return _purchaseAccount?.token === _token() ? _purchaseAccount.scope : null;
+  }
+
+  function _purchaseKey(itemId, scope) {
+    return 'purchase:' + itemId + ':' + encodeURIComponent(scope);
+  }
+
+  function _newRequestId() {
+    return crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  function _uncertainPurchase(itemId, requestId) {
+    const pending = _activePurchases.get(itemId);
+    if (pending?.requestId !== requestId) return;
+    clearTimeout(pending.timer);
+    _activePurchases.delete(itemId);
+    if (pending.token === _token()) _toast('⚠️ لم يصل تأكيد الشراء. أعد المحاولة للتحقق من نفس الطلب.');
+    renderStore();
+  }
 
   function _context() {
     return window.STORE_CONTEXT || 'categories';
@@ -35,6 +71,7 @@
     _store = data;
     _loaded = true;
     renderStore();
+    _syncPurchaseAccount();
   });
 
   function _rarityColor(r) {
@@ -75,9 +112,16 @@
       const curIcon = item.currency === 'coins' ? '🪙' : '💎';
       const ownedHelpQty = item.category === 'help' ? (_store.help_inventory[item.ref_id] || 0) : null;
 
+      const scope = _accountScope();
+      const active = _activePurchases.get(item.id)?.token === _token();
+      const retry = scope && sessionStorage.getItem(_purchaseKey(item.id, scope));
       let btnHtml;
-      if (owned) {
+      if (active) {
+        btnHtml = '<button class="store-buy" disabled>بانتظار التأكيد…</button>';
+      } else if (owned) {
         btnHtml = `<button class="store-buy owned" disabled>تملكه ✓</button>`;
+      } else if (retry) {
+        btnHtml = `<button class="store-buy" data-buy="${item.id}">أعد التحقق من الشراء</button>`;
       } else if (locked) {
         btnHtml = `<button class="store-buy locked" disabled>🔒 مستوى ${item.unlock_level}</button>`;
       } else if (item.price === 0) {
@@ -127,14 +171,35 @@
     }).join('');
 
     grid.querySelectorAll('[data-buy]').forEach(btn => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const itemId = btn.dataset.buy;
+        const token = _token();
+        if (_activePurchases.get(itemId)?.token === token) return;
+        if (!socket.connected) {
+          _toast('⚠️ لا يوجد اتصال بالخادم. أعد المحاولة بعد الاتصال.');
+          return;
+        }
         btn.disabled = true;
-        btn.textContent = '...';
-        const pendingKey = 'purchase:' + itemId + ':' + (sessionStorage.getItem('userId') || '');
-        const requestId = sessionStorage.getItem(pendingKey) || crypto.randomUUID();
+        let account;
+        try { account = await window.ProgressionAPI.purchaseAccount(); }
+        catch {
+          _toast('⚠️ تعذّر التحقق من الحساب. أعد المحاولة.');
+          renderStore();
+          return;
+        }
+        if (account.token !== token || token !== _token() || !socket.connected) {
+          renderStore();
+          return;
+        }
+        if (_activePurchases.get(itemId)?.token === token) return;
+        _purchaseAccount = account;
+        const pendingKey = _purchaseKey(itemId, account.scope);
+        const requestId = sessionStorage.getItem(pendingKey) || _newRequestId();
         sessionStorage.setItem(pendingKey, requestId);
-        socket.emit('purchase_item', { token: _token(), itemId, requestId });
+        const timer = setTimeout(() => _uncertainPurchase(itemId, requestId), 12000);
+        _activePurchases.set(itemId, { requestId, timer, token });
+        renderStore();
+        socket.emit('purchase_item', { token, itemId, requestId });
       });
     });
   }
@@ -143,10 +208,19 @@
     return { common: 'عادي', rare: 'نادر', epic: 'ملحمي', legendary: 'أسطوري' }[r] || 'عادي';
   }
 
+  socket.on('disconnect', () => {
+    for (const [itemId, pending] of _activePurchases) _uncertainPurchase(itemId, pending.requestId);
+  });
+
   socket.on('purchase_result', (data) => {
-    if (!data) { renderStore(); return; }
-    const pendingKey = 'purchase:' + data.itemId + ':' + (sessionStorage.getItem('userId') || '');
-    if (data.itemId && (!data.requestId || sessionStorage.getItem(pendingKey) === data.requestId)) sessionStorage.removeItem(pendingKey);
+    if (!data?.itemId || !data.requestId || typeof data.ok !== 'boolean') return;
+    const scope = _accountScope();
+    if (!scope) return;
+    const pendingKey = _purchaseKey(data.itemId, scope);
+    if (sessionStorage.getItem(pendingKey) !== data.requestId) return;
+    clearTimeout(_activePurchases.get(data.itemId)?.timer);
+    _activePurchases.delete(data.itemId);
+    if (!data.retryable) sessionStorage.removeItem(pendingKey);
     _toast((data.ok ? '✅ ' : '⚠️ ') + (data.msg || ''));
     if (data.ok) {
       // نحدّث المحفظة محلياً
@@ -158,6 +232,7 @@
       if (data.category === 'help') {
         // نزيد المخزون محلياً (نعيد الجلب للدقة)
         socket.emit('fetch_store', { token: _token(), context: _context() });
+        renderStore();
         return;
       } else if (data.itemId) {
         _store.owned_cosmetics = _store.owned_cosmetics || [];

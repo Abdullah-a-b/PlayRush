@@ -10,20 +10,23 @@ window.attachPracticeRecovery = function(socket, game) {
         if (leaving || finished) return;
         leaving=true;
         window.PRPracticeAllowed=true;
-        socket.disconnect();
-        socket.sendBuffer.length=0;
+        const field=document.querySelector('#answerInput, #playerAnswerInput');
+        const draft=checkpoint.typing ? field?.value : null;
         checkpoint.color=color;
         checkpoint.sid=sid;
         checkpoint.live=active;
-        const field=document.querySelector('#answerInput, #playerAnswerInput');
-        const draft=field?.value;
+        socket.disconnect();
+        socket.sendBuffer.length=0;
 
         const url=new URL(location.href);
         url.searchParams.set('practice','1');
         history.replaceState(null,'',url);
-        window.startEmergencyMatch(socket,game,checkpoint,!active);
-        if(!localRequested)window.showToast?.('انقطع الاتصال. تتابع الآن ضد الكمبيوتر بدون إنترنت.');
-        if(draft && checkpoint.typing && field && field.offsetWidth)field.value=draft;
+        const recovery=window.startEmergencyMatch(socket,game,checkpoint,!active);
+        if(!localRequested)window.showToast?.(recovery?.replacementQuestion
+            ? 'انقطع الاتصال. اللوحة محفوظة؛ هذا سؤال تدريب جديد لنفس الحرف.'
+            : 'انقطع الاتصال. تتابع الآن ضد الكمبيوتر بدون إنترنت.');
+        if(draft && (game!=='huroof' || recovery?.sameAnswerWindow)
+            && field && field.getClientRects().length)field.value=draft;
     }
     socket.on('solo_started', data=>{active=true;sid=socket.id;color=data.your_color;});
     socket.on('room_joined', data=>{sid=data.your_sid || socket.id;});
@@ -55,10 +58,12 @@ window.attachPracticeRecovery = function(socket, game) {
         if(d.strikes && sid)checkpoint.strikes=[d.strikes[sid]||0,Object.entries(d.strikes).find(([k])=>k!==sid)?.[1]||0];
         if(name==='knowledge_correct')checkpoint.said?.push(d.answer);
         if(name==='knowledge_turn')checkpoint.turn=d.sid===sid?0:1;
-        if(name==='huroof_board_init'){checkpoint.board=d.board.map(c=>({...c}));checkpoint.selected=null;}
-        if(name==='huroof_turn_changed'){checkpoint.turn=d.turn_color===color?0:1;checkpoint.selected=null;}
+        if(name==='huroof_board_init'){checkpoint.board=d.board.map(c=>({...c}));checkpoint.selected=null;checkpoint.typing=false;}
+        if(name==='huroof_turn_changed'){checkpoint.turn=d.turn_color===color?0:1;checkpoint.selected=null;checkpoint.typing=false;}
         if(name==='huroof_hex_locked')checkpoint.selected=d.hexIndex;
-        if(name==='huroof_new_question')checkpoint.question=d.questionData?.question;
+        if(name==='huroof_new_question'){checkpoint.question=d.questionData?.question;checkpoint.typing=false;}
+        if(name==='huroof_chance_transfer')checkpoint.typing=d.to_sid===sid;
+        if(name==='huroof_last_chance'||name==='huroof_reveal_answer')checkpoint.typing=false;
         if(name==='huroof_answer_result'&&d.correct&&checkpoint.board?.[d.hexIndex]){
             checkpoint.board[d.hexIndex].color=d.color;checkpoint.selected=null;
         }

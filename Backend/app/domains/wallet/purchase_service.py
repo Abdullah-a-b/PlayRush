@@ -11,8 +11,9 @@ def purchase(db, user_id, item, request_id=None):
     # تهيئة جداول الملكية تسبق معاملة الشراء، ولا يحدث خصم خارجها.
     from app.domains.wallet.help_inventory import _init as init_inventory
     from app.domains.wallet.cosmetics import _init as init_cosmetics
-    init_inventory(); init_cosmetics()
     try:
+        init_inventory()
+        init_cosmetics()
         user = db.query(User).filter(User.id == user_id).populate_existing().with_for_update().first()
         if not user or user.is_banned:
             raise ValueError('الجلسة غير صالحة')
@@ -57,4 +58,5 @@ def purchase(db, user_id, item, request_id=None):
         return {'ok':False,'msg':str(exc)}
     except Exception:
         db.rollback()
-        return {'ok':False,'msg':'لم تكتمل عملية الشراء؛ لم يُخصم شيء'}
+        return {'ok': False, 'retryable': True,
+                'msg': 'تعذر تأكيد الشراء. أعد المحاولة للتحقق من نفس الطلب.'}

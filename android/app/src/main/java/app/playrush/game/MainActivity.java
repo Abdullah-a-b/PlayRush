@@ -23,6 +23,14 @@ public class MainActivity extends BridgeActivity {
     }
 
     private android.net.ConnectivityManager connectivity;
+    private boolean networkCallbackRegistered;
+    private boolean legacyReceiverRegistered;
+    private final android.content.BroadcastReceiver legacyNetworkChanges =
+        new android.content.BroadcastReceiver() {
+            @Override public void onReceive(android.content.Context context, android.content.Intent intent) {
+                checkConnection();
+            }
+        };
     private final android.net.ConnectivityManager.NetworkCallback networkChanges =
         new android.net.ConnectivityManager.NetworkCallback() {
             @Override public void onLost(android.net.Network network) { checkConnection(); }
@@ -32,11 +40,21 @@ public class MainActivity extends BridgeActivity {
     private final android.os.Handler networkHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable notifyConnection = () -> {
         if (connectivity == null || getBridge() == null) return;
-        android.net.NetworkCapabilities caps = connectivity.getNetworkCapabilities(connectivity.getActiveNetwork());
-        boolean online = caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        boolean online = hasInternetConnection();
         getBridge().getWebView().evaluateJavascript(
             "window.dispatchEvent(new Event('" + (online ? "pr-native-online" : "pr-native-offline") + "'))", null);
     };
+    @SuppressWarnings("deprecation")
+    private boolean hasInternetConnection() {
+        if (android.os.Build.VERSION.SDK_INT >= 23) {
+            android.net.Network network = connectivity.getActiveNetwork();
+            android.net.NetworkCapabilities caps =
+                network == null ? null : connectivity.getNetworkCapabilities(network);
+            return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        }
+        android.net.NetworkInfo network = connectivity.getActiveNetworkInfo();
+        return network != null && network.isConnected();
+    }
     private void checkConnection() {
         networkHandler.removeCallbacks(notifyConnection);
         networkHandler.postDelayed(notifyConnection, 1000);
@@ -80,15 +98,31 @@ public class MainActivity extends BridgeActivity {
         if (getBridge() != null) getBridge().getWebView().evaluateJavascript(
             "window.dispatchEvent(new Event('pr-native-resume'))", null);
     }
+    @SuppressWarnings("deprecation")
     @Override public void onStart() {
         super.onStart();
-        connectivity = getSystemService(android.net.ConnectivityManager.class);
-        if (android.os.Build.VERSION.SDK_INT >= 24) connectivity.registerDefaultNetworkCallback(networkChanges);
+        connectivity = (android.net.ConnectivityManager) getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
+        if (connectivity == null) return;
+        if (android.os.Build.VERSION.SDK_INT >= 24) {
+            connectivity.registerDefaultNetworkCallback(networkChanges);
+            networkCallbackRegistered = true;
+        } else {
+            registerReceiver(legacyNetworkChanges, new android.content.IntentFilter(
+                android.net.ConnectivityManager.CONNECTIVITY_ACTION));
+            legacyReceiverRegistered = true;
+        }
         checkConnection();
     }
     @Override public void onStop() {
         rankedBackgrounded = rankedWindow();
-        if (android.os.Build.VERSION.SDK_INT >= 24) connectivity.unregisterNetworkCallback(networkChanges);
+        if (networkCallbackRegistered) {
+            connectivity.unregisterNetworkCallback(networkChanges);
+            networkCallbackRegistered = false;
+        }
+        if (legacyReceiverRegistered) {
+            unregisterReceiver(legacyNetworkChanges);
+            legacyReceiverRegistered = false;
+        }
         networkHandler.removeCallbacks(notifyConnection);
         connectivity = null;
         super.onStop();

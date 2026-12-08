@@ -23,7 +23,7 @@ const token = getToken();
 if (!token && !window.PRPracticeLobby && navigator.onLine) window.location.replace('login.html');
 
 // الاتصال بالسوكيت (يحتاج API_URL من utils.js)
-const socket = io(API_URL, { transports: ['websocket', 'polling'], upgrade: true, autoConnect: !window.PRPracticeLobby && navigator.onLine });
+const socket = io(API_URL, { transports: ['websocket', 'polling'], upgrade: true, tryAllTransports: true, autoConnect: !window.PRPracticeLobby && navigator.onLine });
 window.watchPracticeLobbySocket?.(socket);
 
 // بروفايل الإشعارات في categories: إحصائيات عامة فقط (لا لعبة محددة)
@@ -357,7 +357,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 
     } catch (error) {
         if (!document.hidden && !navigator.onLine) {
-            return window.location.replace('categories.html?practice=1');
+            return window.location.replace('categories.html?practice=1&outage=1');
         }
         if (startup) return startup.retry();
         showToast('خطأ في الاتصال بالسيرفر', 'error');

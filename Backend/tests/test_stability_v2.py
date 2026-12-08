@@ -60,6 +60,28 @@ class QueueBoundaries(unittest.TestCase):
             self.assertEqual(list(failed.exception.players),players)
             self.assertEqual(set(cm.rooms),before)
 
+    def test_local_room_not_visible_before_reservation_commits(self):
+        import asyncio
+        from app.domains.games import core_manager as cm
+
+        async def exercise():
+            players = [dict(user_id=i, sid=str(i), time=time.time(), name=str(i), avatar="")
+                       for i in (1, 2)]
+            with patch.dict(cm.matchmaking_queue, bank=list(players)), patch.object(cm, "rooms", {}), \
+                 patch.object(cm, "ranked_pairs", return_value=[(0, 1)]), \
+                 patch.object(cm, "_create_game_state", return_value=object()), \
+                 patch("app.domains.games.match_recovery.register", side_effect=commit):
+                matched, code, _, _ = await cm.check_queue_for_match("bank")
+                self.assertTrue(matched)
+                self.assertEqual(cm.rooms[code]["state"], "starting")
+                self.assertTrue(cm.rooms[code]["settlement_id"])
+
+        def commit(room, *_):
+            self.assertNotIn(room["code"], cm.rooms)
+            self.assertFalse(cm.join_room(room["code"], "new-sid", "new", "", 1)[0])
+
+        asyncio.run(exercise())
+
     def test_first_entry_does_not_hold_others(self):
         entries=[dict(time=0,user_id=i,ip=f'192.0.2.{i+1}') for i in (1,2,3)]
         self.assertEqual(candidate_pairs(entries,{(1,2),(1,3)},set(),set(),1),[(1,2)])

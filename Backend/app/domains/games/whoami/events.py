@@ -16,6 +16,7 @@ import asyncio
 
 from app.domains.games.core_manager import get_room_state, rooms
 from app.domains.games.whoami.engine import WhoamiGameState
+from app.domains.games.room_policy import is_ranked_room
 from app.domains.wallet.reward_service import record_match_result
 from app.core.text_processor import check_answer
 from app.core.paths import DATA_DIR
@@ -312,7 +313,7 @@ def register_whoami_events(sio):
         gs.winner = winner_sid
         gs.stage = 'finished'
         room['state'] = 'finished'
-        if winner_sid and not room.get('is_solo'):
+        if winner_sid and is_ranked_room(room):
             wp = next((p for p in room['players'] if p['sid'] == winner_sid), None)
             lp = next((p for p in room['players'] if p['sid'] != winner_sid), None)
             if wp and lp:
@@ -706,7 +707,7 @@ def register_whoami_events(sio):
         room['state'] = 'finished'
         wp = next((p for p in room['players'] if p['sid'] == winner_sid), None)
         lp = next((p for p in room['players'] if p['sid'] == sid), None)
-        if wp and lp:
+        if wp and lp and is_ranked_room(room):
             try:
                 # المنسحب لا يأخذ مكافأة الفوز — الفائز يُسجَّل كبقية الألعاب
                 await asyncio.to_thread(

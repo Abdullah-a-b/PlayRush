@@ -12,6 +12,7 @@ import random
 import time
 
 from app.domains.games.core_manager import get_room_state
+from app.domains.games.room_policy import is_ranked_room
 from app.domains.wallet.reward_service import record_match_result
 
 _start_first_round = None
@@ -530,12 +531,12 @@ def register_bank_events(sio):
             _qids = list(gs.pstate.get(_sid, {}).get('asked_ids', []))
             if _u and _qids:
                 asyncio.create_task(asyncio.to_thread(_record_seen_bulk, _u, _qids))
-        if winner_sid is None and room.get("type") == "public" and len(room["players"]) == 2:
+        if winner_sid is None and is_ranked_room(room) and len(room["players"]) == 2:
             await asyncio.to_thread(record_match_result,*room["players"],"bank",{"draw":True})
         if winner_sid:
             wp = next((p for p in room['players'] if p['sid'] == winner_sid), None)
             lp = next((p for p in room['players'] if p['sid'] != winner_sid), None)
-            if wp and lp:
+            if wp and lp and is_ranked_room(room):
                 try:
                     # في thread — تسجيل النتيجة فيه قفل صف + عدة استعلامات
                     await asyncio.to_thread(
@@ -555,7 +556,7 @@ def register_bank_events(sio):
         room_code = (data or {}).get('roomCode')
         room, gs = _room_gs(room_code)
         sid = resolve_sid(room, sid)
-        if not room or not gs.is_player_in_game(sid):
+        if not room or room.get('state') != 'playing' or gs.stage == 'finished' or not gs.is_player_in_game(sid):
             return
         winner_sid = gs.opponent(sid)
         gs.stage = 'finished'
@@ -568,7 +569,7 @@ def register_bank_events(sio):
                 asyncio.create_task(asyncio.to_thread(_record_seen_bulk, _u, _qids))
         wp = next((p for p in room['players'] if p['sid'] == winner_sid), None)
         lp = next((p for p in room['players'] if p['sid'] == sid), None)
-        if wp and lp:
+        if wp and lp and is_ranked_room(room):
             try:
                 await asyncio.to_thread(
                     record_match_result, wp, lp, 'bank',

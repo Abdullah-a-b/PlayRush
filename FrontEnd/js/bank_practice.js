@@ -10,7 +10,7 @@ function attachBankPractice(socket, difficulty) {
     const profile = profiles[difficulty] || profiles.medium;
     const safe = { [human]: 0, [bot]: 0 };
     const usedAids = new Set(), timers = new Set(), seen = new Set();
-    let round = 0, finished = false, players;
+    let round = 0, starting = false, finished = false, players;
     const send = (name, data={}) => socket.listeners(name).slice().forEach(fn => fn(data));
     const notify = (name, data) => send('bank_'+name, data);
     const later = (seconds, fn) => {
@@ -131,7 +131,8 @@ function attachBankPractice(socket, difficulty) {
     socket.emit=(name,data={})=>{
         if(finished)return socket;
         const p=players?.[human];
-        if(name==='join_room' && !round){
+        if(name==='join_room' && !starting){
+            starting=true;
             const people=[{sid:human,name:data.player_name,stats:{name:data.player_name,avatar:data.avatar}},
                 {sid:bot,name:'الكمبيوتر',stats:{name:'الكمبيوتر',avatar:'avatar_2.svg'}}];
             send('room_joined',{players:people});later(3.3,newRound);

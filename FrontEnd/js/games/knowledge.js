@@ -3,7 +3,7 @@
   'use strict';
   window.CURRENT_GAME = 'knowledge';
 
-  const socket = io(API_URL, { transports: ['websocket', 'polling'], upgrade: true });
+  const socket = io(API_URL, { transports: ['websocket', 'polling'], upgrade: true, tryAllTransports: true });
   window.attachPracticeRecovery(socket, 'knowledge');
   socket.on('practice_ready', done => {
     playReadyAnimation(done);

@@ -5,7 +5,7 @@
 
   const params = new URLSearchParams(location.search);
   const solo = params.get("solo") === "1";
-  const socket = io(API_URL, { autoConnect: !solo, forceNew: solo, transports: ['websocket', 'polling'], upgrade: true });
+  const socket = io(API_URL, { autoConnect: !solo, forceNew: solo, transports: ['websocket', 'polling'], upgrade: true, tryAllTransports: true });
   if (!solo) window.watchNetworkLoss(()=>false,socket);
   if (solo) attachBankPractice(socket, params.get('difficulty'));
   if (!solo && typeof attachSessionExpiryHandler === 'function') attachSessionExpiryHandler(socket);
@@ -327,6 +327,7 @@ socket.on('room_joined', (data) => {
 
   // ===== نهاية المباراة =====
   socket.on('bank_match_over', (d) => {
+    if (typeof Swal !== 'undefined') Swal.close();
     pauseTurnTimer();
     clearInterval(answerCountdown);
     clearInterval(turnCountdown);
