@@ -53,3 +53,21 @@ class MatchmakingWorkerRecovery(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 [call.args[0] for call in server.emit.await_args_list], ["quick_play_started"]
             )
+
+    async def test_failed_reservations_yield_within_a_bounded_batch(self):
+        import json
+        import time
+
+        entries = [json.dumps(dict(sid=str(i), user_id=i, time=time.time())) for i in range(10)]
+        redis = SimpleNamespace(set=AsyncMock(return_value=True), llen=AsyncMock(return_value=10),
+            lrange=AsyncMock(return_value=entries), lindex=AsyncMock(return_value=entries[-1]),
+            mget=AsyncMock(return_value=["connected"] * 10), eval=AsyncMock(return_value=0))
+        socket = AsyncMock()
+        choices = [(i, j) for i in range(10) for j in range(i+1, 10)]
+        with patch.object(matchmaking, "ranked_pairs", return_value=choices):
+            await matchmaking._cluster_try_match(socket, redis, "bank")
+        attempts = [call for call in redis.eval.await_args_list if call.args[1] == 9]
+        self.assertGreater(len(attempts), 0)
+        self.assertLessEqual(len(attempts), 24)
+        self.assertEqual(redis.eval.await_args.args[1], 1)  # releases the lock
+        socket.emit.assert_not_awaited()

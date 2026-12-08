@@ -63,6 +63,12 @@ def register(room, mid, reserved=False):
             row.heartbeat = func.timezone("UTC", func.now())
 
 
+def _refund_help_debit(db, debit):
+    db.execute(text("""INSERT INTO player_help_inventory(user_id,help_id,quantity)
+        VALUES(:uid,:hid,1) ON CONFLICT(user_id,help_id) DO UPDATE SET
+        quantity=player_help_inventory.quantity+1"""), {"uid":debit.user_id,"hid":debit.help_id})
+
+
 def maintain(active_ids):
     cancelled = []
     with SessionLocal.begin() as db:
@@ -75,18 +81,24 @@ def maintain(active_ids):
         stale = db.query(PublicMatchLease).filter(PublicMatchLease.status.in_(("reserved","active")),
             PublicMatchLease.heartbeat <= cutoff).order_by(PublicMatchLease.heartbeat).limit(50).with_for_update(skip_locked=True)
         for row in stale:
-            db.query(ActiveMatchMember).filter_by(match_id=row.match_id).delete()
-            if db.get(MatchSettlement, row.match_id):
-                row.status = "settled"
+            match_id = row.match_id
+            try:
+                # عطل استرداد مباراة واحدة لا يتراجع عن نبضات العامل أو عن بقية المباريات.
+                with db.begin_nested():
+                    db.query(ActiveMatchMember).filter_by(match_id=match_id).delete()
+                    if db.get(MatchSettlement, match_id):
+                        row.status = "settled"
+                        continue
+                    row.status = "cancelled"
+                    for debit in db.query(MatchHelpDebit).filter_by(match_id=match_id).order_by(
+                            MatchHelpDebit.user_id, MatchHelpDebit.help_id):
+                        _refund_help_debit(db, debit)
+                    db.add(MatchCancellationNotice(match_id=match_id))
+                    notice = (row.room_code, row.first_uid, row.second_uid)
+            except Exception:
+                logging.getLogger(__name__).exception("تعذر استرداد مباراة واحدة: %s", match_id)
                 continue
-            row.status = "cancelled"
-            for debit in db.query(MatchHelpDebit).filter_by(match_id=row.match_id).order_by(
-                    MatchHelpDebit.user_id, MatchHelpDebit.help_id):
-                db.execute(text("""INSERT INTO player_help_inventory(user_id,help_id,quantity)
-                    VALUES(:uid,:hid,1) ON CONFLICT(user_id,help_id) DO UPDATE SET
-                    quantity=player_help_inventory.quantity+1"""), {"uid":debit.user_id,"hid":debit.help_id})
-            db.add(MatchCancellationNotice(match_id=row.match_id))
-            cancelled.append((row.room_code, row.first_uid, row.second_uid))
+            cancelled.append(notice)
     return cancelled
 
 

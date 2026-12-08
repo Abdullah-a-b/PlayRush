@@ -264,8 +264,7 @@ def ranked_pairs(entries, game_mode, newcomer_sid=None):
 
 
 def create_match_room(p1, p2, game_mode, room_code=None):
-    """ينشئ غرفة مباراة لزوج متطابق (مستخرجة للمشاركة مع المسار
-    العنقودي). الغرفة تعيش بذاكرة هذا الـ worker = هو مالكها."""
+    """يجهّز غرفة مباراة لزوج متطابق دون نشرها قبل حفظ الحجز."""
     players = [p1, p2]
     random.shuffle(players)
     p1, p2 = players[0], players[1]
@@ -277,7 +276,7 @@ def create_match_room(p1, p2, game_mode, room_code=None):
     state = _create_game_state(game_mode, room_code, p1, p2)
     if state is None:
         raise RuntimeError("game state initialization failed")
-    rooms[room_code] = {
+    room = {
         'code': room_code,
         'type': 'public',
         'game_mode': game_mode,
@@ -298,21 +297,21 @@ def create_match_room(p1, p2, game_mode, room_code=None):
     }
 
     # نسجّل المواجهة (anti-collusion) + نمرّر user_ids للغرفة للمكافآت
-    rooms[room_code]['user_ids'] = {
+    room['user_ids'] = {
         p1['sid']: p1.get('user_id'),
         p2['sid']: p2.get('user_id'),
     }
-    return room_code, [p1, p2], room_players_data
+    return room, [p1, p2], room_players_data
 
 
-async def persist_reservation(room_code, matched):
+async def persist_reservation(room, matched):
     from uuid import uuid4
     from app.domains.games.match_recovery import register
     mid = uuid4().hex
-    await asyncio.to_thread(register, {"code":room_code, "players":matched}, mid, True)
-    room = rooms.get(room_code)
-    if room is not None:
-        room["settlement_id"] = mid
+    await asyncio.to_thread(register, {"code": room["code"], "players": matched}, mid, True)
+    # لا تظهر الغرفة في اللوبي أو في مسار الاستعادة قبل التزام قاعدة البيانات.
+    room["settlement_id"] = mid
+    rooms[room["code"]] = room
 
 
 class MatchStartFailure(Exception):
@@ -337,18 +336,15 @@ async def check_queue_for_match(game_mode):
         if time.time()-min(p1['time'],p2['time']) >= 30:
             continue
         counts = alternatives(choices, i, j)
-        room_code = None
         live_queue.remove(p1)
         live_queue.remove(p2)
         try:
-            room_code, matched, rp_data = create_match_room(
+            room, matched, rp_data = create_match_room(
                 dict(p1, alternatives=counts[i]), dict(p2, alternatives=counts[j]), game_mode)
-            await persist_reservation(room_code, matched)
+            await persist_reservation(room, matched)
         except Exception as exc:
-            if room_code:
-                rooms.pop(room_code, None)
             raise MatchStartFailure((p1, p2)) from exc
-        return True,room_code,matched,rp_data
+        return True,room["code"],matched,rp_data
     return False,None,None,None
 
 

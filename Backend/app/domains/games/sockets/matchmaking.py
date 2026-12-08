@@ -22,6 +22,7 @@ _MMQ = 'pr:mmq:'
 _MMQ_SID = 'pr:mmq_sid:'
 _MMQ_UID = 'pr:mmq_uid:'
 _MMQ_LOCK = 'pr:mmq_lock:'
+_MAX_RESERVATION_ATTEMPTS = 24
 
 
 async def _redis_mm():
@@ -84,7 +85,8 @@ async def _cluster_try_match(sio, r, game_mode, newcomer=None):
         for i,j in choices:
             if i in used or j in used:
                 continue
-            if matched_count and (matched_count >= 8 or time.monotonic() >= deadline):
+            if (attempts >= _MAX_RESERVATION_ATTEMPTS or matched_count >= 8
+                    or (attempts > 0 and time.monotonic() >= deadline)):
                 break
             p1_item,p1 = entries[i]
             p2_item,p2 = entries[j]
@@ -112,12 +114,10 @@ async def _cluster_try_match(sio, r, game_mode, newcomer=None):
             try:
                 counts = alternatives(choices, i, j)
                 p1["alternatives"], p2["alternatives"] = counts[i], counts[j]
-                room_code, matched, rp_data = create_match_room(p1,p2,game_mode,room_code)
+                room, matched, rp_data = create_match_room(p1,p2,game_mode,room_code)
                 from app.domains.games.core_manager import persist_reservation
-                await persist_reservation(room_code, matched)
+                await persist_reservation(room, matched)
             except Exception:
-                from app.domains.games.core_manager import rooms
-                rooms.pop(room_code, None)
                 await r.eval("if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) end",
                              1, "pr:room_owner:"+room_code, cluster.WORKER_ID)
                 for player, raw, active in zip((p1,p2), (p1_item,p2_item), active_keys):
