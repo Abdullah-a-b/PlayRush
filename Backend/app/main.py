@@ -386,6 +386,12 @@ async def app_version():
     return app_release()
 
 
+@app.get("/live", tags=["System"])
+async def liveness_check():
+    """يفحص استجابة حلقة الخادم دون إيقاظ PostgreSQL."""
+    return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/health", tags=["System"])
 def health_check():
     from app.infrastructure.database import SessionLocal

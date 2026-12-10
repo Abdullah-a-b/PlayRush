@@ -12,29 +12,33 @@ from app.domains.users.models import User
 logger = logging.getLogger("playrush.cron")
 
 
+def _purge_abandoned_accounts() -> int:
+    db = SessionLocal()
+    try:
+        abandoned = db.query(User).filter(
+            User.player_name == None,
+            User.is_verified == False
+        ).all()
+        for user in abandoned:
+            db.delete(user)
+        db.commit()
+        return len(abandoned)
+    finally:
+        db.close()
+
+
 async def cleanup_abandoned_accounts():
     """مكنسة آلية للحسابات التي لم تكمل التسجيل — تعمل كل 12 ساعة."""
     while True:
         try:
-            db = SessionLocal()
-            try:
-                abandoned = db.query(User).filter(
-                    User.player_name == None,
-                    User.is_verified == False
-                ).all()
-                count = len(abandoned)
-                for user in abandoned:
-                    db.delete(user)
-                db.commit()
-                if count:
-                    logger.info(f" [cron] حُذف {count} حساب مهجور")
-            finally:
-                db.close()
+            # اتصال PostgreSQL البطيء يجب ألا يحجب حلقة WebSocket/Polling.
+            count = await asyncio.to_thread(_purge_abandoned_accounts)
+            if count:
+                logger.info(f" [cron] حُذف {count} حساب مهجور")
         except Exception as e:
             # نلتقط الـ exceptions الأخرى فقط، CancelledError ينتشر طبيعياً
             logger.error(f" [cron] خطأ في تنظيف الحسابات: {e}")
 
-        # asyncio.sleep يرفع CancelledError بنفسه — ندعه ينتشر للـ supervisor
         await asyncio.sleep(12 * 60 * 60)
 
 
@@ -83,7 +87,7 @@ async def release_expired_penalties():
     while True:
         try:
             from app.domains.support.player_reports import release_expired_bans
-            released = release_expired_bans()
+            await asyncio.to_thread(release_expired_bans)
         except Exception as e:
             logger.error(f" [cron] خطأ في فك الحظر المنتهي: {e}")
 
@@ -106,7 +110,7 @@ async def cleanup_closed_tickets_job():
     while True:
         try:
             from app.domains.support.service import cleanup_old_closed_tickets
-            removed = cleanup_old_closed_tickets(days=30)
+            removed = await asyncio.to_thread(cleanup_old_closed_tickets, days=30)
             if removed:
                 logger.info(f" [cron] support: حذف {removed} تذكرة مغلقة قديمة")
         except Exception as e:
