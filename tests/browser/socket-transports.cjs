@@ -15,11 +15,11 @@ async function localPort() {
     return port;
 }
 
-async function scenario(browser, base, opts, blocked) {
+async function scenario(browser, base, opts, mode) {
     const context = await browser.newContext({ ...opts, serviceWorkers: 'block' });
     try {
         const page = await context.newPage();
-        if (blocked) await context.addCookies([{name: 'qa_transport_block', value: '1', url: base}]);
+        if (mode) await context.addCookies([{name: 'qa_transport_' + mode, value: '1', url: base}]);
         await page.addInitScript(() => {
             sessionStorage.setItem('token', 'local-only-fixture-token');
             sessionStorage.setItem('selectedGameMode', 'huroof');
@@ -35,8 +35,10 @@ async function scenario(browser, base, opts, blocked) {
             }
         });
         await page.goto(base + '/lobby.html?game=huroof', { waitUntil: 'domcontentloaded' });
-        await page.waitForFunction(() => typeof socket !== 'undefined' && socket.connected, null, { timeout: 8000 });
-        assert.equal(await page.evaluate(() => socket.io.engine.transport.name), blocked ? 'polling' : 'websocket');
+        // A pending WebSocket must not consume the Manager's connection timeout.
+        const expected = ['block', 'hang'].includes(mode) ? 'polling' : 'websocket';
+        await page.waitForFunction(() => typeof socket !== 'undefined' && socket.connected, null, { timeout: 5000 });
+        await page.waitForFunction(want => socket.io.engine.transport.name === want, expected, { timeout: 5000 });
         await page.evaluate(() => {
             window.lastQaSearch = null;
             socket.on('qa_search_received', id => { window.lastQaSearch = id; });
@@ -44,8 +46,9 @@ async function scenario(browser, base, opts, blocked) {
         await page.locator('#quickPlayBtn').evaluate(el => el.click());
         await page.locator('#mmStart').evaluate(el => el.click());
         await page.waitForFunction(() => !!window.lastQaSearch);
-        if (blocked) assert.ok(requests.includes('POST'));
-        else assert.equal(requests.length, 0, 'WebSocket should be preferred when available');
+        assert.equal(requests[0], 'GET', 'Open over polling before any WebSocket upgrade');
+        if (expected === 'polling') assert.ok(requests.includes('POST'));
+        await page.evaluate(() => socket.disconnect());
     } finally { await context.close(); }
 }
 
@@ -66,9 +69,14 @@ async function scenario(browser, base, opts, blocked) {
                 ['desktop', { viewport: { width: 1440, height: 900 } }],
                 ['mobile', devices['Pixel 7']],
             ]) {
-                for (const blocked of [false, true]) {
-                    await scenario(browser, base, opts, blocked);
-                    console.log('PASS:', name, blocked ? 'blocked WebSocket → real polling + search event' : 'WebSocket preferred + search event');
+                for (const [mode, label] of [
+                    ['', 'Polling → WebSocket upgrade'],
+                    ['block', 'refused WebSocket → Polling'],
+                    ['hang', 'unanswered WebSocket → Polling'],
+                    ['no_polling', 'refused Polling → direct WebSocket'],
+                ]) {
+                    await scenario(browser, base, opts, mode);
+                    console.log('PASS:', name, label, '+ search event');
                 }
             }
         } finally { await browser.close(); }
