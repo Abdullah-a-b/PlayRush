@@ -16,7 +16,7 @@ from app.core.security import (
     get_user_from_token, disconnect_user_sessions,
 )
 from app.core.content_filter import is_name_allowed
-from app.core.audit import log_login
+from app.core.audit import log_login, log_fair_play_shortcut_signal
 from app.core.dev_mode import is_dev_mode
 from app.infrastructure.email_service import (
     send_real_email, send_password_changed_email, send_email_changed, send_welcome_email,
@@ -508,10 +508,14 @@ def record_anticheat_report(repo: UserRepository, token: str | None,
     if not user:
         return {"received": False}
 
-    if not is_dev_mode():
-        label = reason[:200] if isinstance(reason, str) else "unknown"
-        anticheat_logger.info("client fair-play signal user_id=%s ip=%r reason=%r",
-                              user.id, client_ip, label)
+    label = reason[:200] if isinstance(reason, str) else "unknown"
+    shortcut = re.fullmatch(r"shortcut:(developer|view_source):(huroof|bank|career|knowledge|whoami)", label)
+    if shortcut:
+        log_fair_play_shortcut_signal(user.id, *shortcut.groups())
+    elif label.startswith("shortcut:"):
+        return {"received": False}
+    elif not is_dev_mode():
+        anticheat_logger.info("legacy client fair-play signal user_id=%s", user.id)
     return {"received": True, "score": getattr(user, "anticheat_score", 0) or 0}
 
 

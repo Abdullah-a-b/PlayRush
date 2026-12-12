@@ -13,7 +13,7 @@ async function run({offline = false, search = '', response, swap = false} = {}) 
     const calls = [], redirects = [];
     const localStorage = storage({cb:'1', cv:'5', cv_kbfix:'1', token:'qa'});
     const sessionStorage = storage({});
-    runInNewContext(source, {URLSearchParams, localStorage, sessionStorage,
+    runInNewContext(source, {URLSearchParams, FormData, localStorage, sessionStorage,
         navigator:{onLine:!offline},
         window:{API_URL:'http://127.0.0.1', location:{search, pathname:'/games/huroof.html', replace: x => redirects.push(x)}},
         fetch:async (url, args) => {
@@ -49,4 +49,59 @@ test('confirmed current-account ban is displayed, stale account response is igno
     const stale = await run({response:{banned:true},swap:true});
     assert.deepEqual(stale.redirects,[]);
     assert.equal(stale.sessionStorage.getItem('token'),'new-session');
+});
+
+function shortcutFixture({search='?x=1', pathname='/games/huroof.html', online=true, room='QATEST'}={}) {
+    const handlers = new Map(), hints = [], calls = [], bans = [];
+    const localStorage = storage({token:'qa'});
+    const sessionStorage = storage(room ? {gameRoomCode:room} : {});
+    runInNewContext(source, {URLSearchParams, FormData, localStorage, sessionStorage,
+        navigator:{onLine:online},
+        window:{API_URL:'http://127.0.0.1', location:{search, pathname, replace:x=>bans.push(x)},
+            addEventListener:(name, handler)=>handlers.set(name, handler), showToast:text=>hints.push(text)},
+        fetch:async (url,args)=>{calls.push({url,args}); return {ok:true,json:async()=>({banned:false})};}});
+    return {hints, calls, bans, press(overrides) {
+        let prevented = 0, stopped = 0;
+        handlers.get('keydown')?.({isTrusted:true,cancelable:true,ctrlKey:false,metaKey:false,
+            altKey:false,shiftKey:false,preventDefault:()=>prevented++,stopPropagation:()=>stopped++, ...overrides});
+        assert.equal(prevented,stopped);
+        return prevented;
+    }};
+}
+
+test('intercepts developer and page-save shortcuts only as a browser deterrent during a match', () => {
+    const q=shortcutFixture();
+    for(const key of [
+        {key:'F12'}, {code:'KeyI',key:'ه',ctrlKey:true,shiftKey:true},
+        {code:'KeyJ',ctrlKey:true,shiftKey:true}, {code:'KeyK',ctrlKey:true,shiftKey:true},
+        {code:'KeyC',ctrlKey:true,shiftKey:true}, {code:'KeyU',ctrlKey:true},
+        {code:'KeyJ',altKey:true,metaKey:true}, {code:'KeyU',altKey:true,metaKey:true},
+        {code:'KeyS',ctrlKey:true}, {code:'KeyS',metaKey:true},
+    ]) assert.equal(q.press(key),1);
+    assert.equal(q.hints.length,10);
+    assert.equal(q.calls.length,3);
+    assert.match(q.calls[0].url, /ban-status$/);
+    const reports=q.calls.slice(1);
+    assert.ok(reports.every(({url,args}) => url.endsWith('/auth/anticheat-report') &&
+        args.headers.Authorization==='Bearer qa' && !args.body.has('token')));
+    assert.deepEqual(reports.map(r=>r.args.body.get('reason')),
+        ['shortcut:developer:huroof','shortcut:view_source:huroof']);
+    assert.deepEqual(q.bans,[]);
+    assert.equal(q.press({key:'F12',repeat:true}),1);
+    assert.equal(q.hints.length,10);
+    assert.equal(q.calls.length,3);
+});
+
+test('ordinary accessibility and editing shortcuts, non-play pages, offline and practice remain unaffected', () => {
+    const q=shortcutFixture();
+    for (const key of [
+        {code:'KeyC',ctrlKey:true}, {code:'KeyV',ctrlKey:true}, {code:'KeyJ',metaKey:true},
+        {key:'Enter'}, {key:'Tab'}, {key:'+' ,ctrlKey:true}, {key:'F12',isTrusted:false},
+        {key:'F12',cancelable:false}, {key:'F12',isComposing:true},
+    ]) assert.equal(q.press(key),0);
+    for (const opts of [
+        {search:'?practice=1'}, {search:'?solo=1'}, {search:'?offline=1'},
+        {online:false}, {room:null}, {pathname:'/lobby.html'},
+    ]) assert.equal(shortcutFixture(opts).press({key:'F12'}),0);
+    assert.equal(q.hints.length,0);
 });

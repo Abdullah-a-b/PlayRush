@@ -45,5 +45,62 @@
         }
     }
 
+    // هذا ردع في المتصفح، وليس إثباتًا على فتح الأدوات أو على الغش.
+    function shortcutKind(event) {
+        const physicalKey = /^Key[A-Z]$/.test(event.code || '') ? event.code.slice(3) : '';
+        const key = (physicalKey || event.key || '').toLowerCase();
+        const ctrl = event.ctrlKey && !event.metaKey && !event.altKey;
+        const mac = event.metaKey && event.altKey && !event.ctrlKey;
+        if (key === 'f12' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey)
+            return 'developer';
+        if (ctrl && event.shiftKey && ['i', 'j', 'c', 'k'].includes(key))
+            return 'developer';
+        if (mac && ['i', 'j', 'c', 'u'].includes(key))
+            return key === 'u' ? 'view_source' : 'developer';
+        if (ctrl && !event.shiftKey && key === 'u') return 'view_source';
+        if (!event.altKey && !event.shiftKey && (event.ctrlKey !== event.metaKey) && key === 's')
+            return 'save';
+        return null;
+    }
+
+    function installShortcutGuard() {
+        const page = new URLSearchParams(window.location.search);
+        const game = /\/games\/(huroof|bank|career|knowledge|whoami)(?:\.html)?$/.exec(window.location.pathname)?.[1];
+        if (page.get('solo') === '1' || page.get('offline') === '1' || page.get('practice') === '1'
+            || !game || !window.addEventListener) return;
+
+        const lastReport = new Map();
+        function sendShortcutSignal(kind, currentToken) {
+            const now = Date.now();
+            if (lastReport.has(kind) && now - lastReport.get(kind) < 5000) return;
+            const api = (typeof API_URL !== 'undefined' && API_URL) || window.API_URL ||
+                (typeof CONFIG !== 'undefined' && CONFIG.API_URL);
+            if (!api) return;
+            lastReport.set(kind, now);
+            const body = new FormData();
+            body.set('reason', 'shortcut:' + kind + ':' + game);
+            void fetch(api + '/auth/anticheat-report', {
+                method:'POST', headers:{Authorization:'Bearer ' + currentToken},
+                body, keepalive:true,
+            }).catch(() => {}); // الإبلاغ لا يوقف المباراة عند فشل الشبكة.
+        }
+
+        window.addEventListener('keydown', event => {
+            const currentToken = token();
+            if (!event.isTrusted || event.isComposing || !event.cancelable || navigator.onLine === false
+                || !currentToken) return;
+            try { if (!sessionStorage.getItem('gameRoomCode')) return; } catch (_) { return; }
+            const kind = shortcutKind(event);
+            if (!kind) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.repeat) return;
+            window.showToast?.(kind === 'save' ? 'حفظ الصفحة غير متاح أثناء المباراة.'
+                : 'اختصار أدوات المطوّر أو عرض المصدر غير متاح أثناء المباراة.');
+            if (kind !== 'save') sendShortcutSignal(kind, currentToken);
+        }, {capture:true});
+    }
+
+    installShortcutGuard();
     void checkAccountStatus();
 })();

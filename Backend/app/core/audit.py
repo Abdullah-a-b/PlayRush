@@ -5,6 +5,7 @@
 يستخدم rotating file handler (لا ينفجر حجمه).
 """
 import logging
+from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import os
@@ -75,3 +76,12 @@ def log_rate_limit_hit(endpoint: str, ip: str, email: str = ""):
 def log_suspicious(category: str, details: str, ip: str = "", email: str = ""):
     """عام — لأي شيء غير عادي."""
     audit_logger.warning(f"SUSPICIOUS|category={category}|email={email}|ip={ip}|details={details}")
+
+
+def log_fair_play_shortcut_signal(user_id: int, action: str, reported_game: str):
+    """Server-timestamped, authenticated receipt of a browser claim, not proof."""
+    audit_logger.info(
+        "FAIR_PLAY_SHORTCUT|utc=%s|user_id=%d|signal=%s|reported_game=%s"
+        "|evidence=client_shortcut_only|opening=unverified|action_taken=none",
+        datetime.now(timezone.utc).isoformat(timespec="seconds"), user_id, action, reported_game,
+    )
