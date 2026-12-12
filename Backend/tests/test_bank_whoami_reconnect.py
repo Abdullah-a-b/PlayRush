@@ -77,6 +77,7 @@ class MatchOpeningOrderTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(host_ack_started.wait(), 2)
                 await handler("guest", {"room_code": "BANK", "token": "guest"})
                 self.assertEqual(completed_acks, ["guest"])
+                self.assertEqual(scheduled, [], "first round queued before both acknowledgements")
                 start.assert_not_awaited()
             finally:
                 release_host_ack.set()

@@ -189,11 +189,6 @@ def register_room_events(sio):
         room = get_room_state(room_code)
 
         # نضع علامة أن هذا اللاعب انضم فعلاً لغرفة socket.io
-        for p in room['players']:
-            if p.get('sid') == sid:
-                p['_socket_joined'] = True
-                break
-
         game_mode = room.get('game_mode', 'huroof')
         # نميّز مباراة الصديق (الودية) في الحالة المعروضة
         _loc = f'playing_{game_mode}'
@@ -235,7 +230,7 @@ def register_room_events(sio):
 
         # نزيل الحقول الداخلية قبل الإرسال للعميل (user_id, old_sid)
         safe_room['players'] = [
-            {k: v for k, v in p.items() if k not in ('user_id', 'old_sid', 'token')}
+            {k: v for k, v in p.items() if k not in ('user_id', 'old_sid', 'token', '_socket_joined_sid')}
             for p in safe_room['players']
         ]
 
@@ -270,15 +265,20 @@ def register_room_events(sio):
         safe_room['your_sid'] = sid
 
         await sio.emit('room_joined', safe_room, to=sid)
+        # لا نبدأ الجولة قبل إرسال تأكيد الانضمام لكل اتصال حالي.
+        joined_player = next((p for p in room['players'] if p.get('sid') == sid), None)
+        if get_room_state(room_code) is not room or joined_player is None:
+            return
+        joined_player['_socket_joined_sid'] = sid
         await sio.emit('update_players_stats', safe_room['players'], room=room_code)
         await sio.emit('player_joined', {'player': player_name}, room=room_code)
 
         # بدء المباراة تلقائياً عند انضمام الطرفين فعلياً لغرفة socket.io
         gs_check = room.get('game_state')
-        all_connected = all(p.get('_socket_joined') for p in room['players'])
+        all_connected = all(p.get('sid') and p.get('_socket_joined_sid') == p['sid'] for p in room['players'])
         both_present = len(room['players']) >= 2 and all_connected
         print(f" [join_room] room={room_code} game_mode={room.get('game_mode')} "
-              f"players={[{'sid': p.get('sid'), 'uid': p.get('user_id'), 'name': p.get('name'), 'joined': p.get('_socket_joined')} for p in room['players']]} "
+              f"players={[{'sid': p.get('sid'), 'uid': p.get('user_id'), 'name': p.get('name'), 'joined': bool(p.get('sid') and p.get('_socket_joined_sid') == p['sid'])} for p in room['players']]} "
               f"state={room['state']} both_present={both_present} has_gs={gs_check is not None}")
         if both_present and room['state'] == 'starting' and gs_check:
             room['state'] = 'playing'
