@@ -176,7 +176,7 @@ socket.on('room_joined', (data) => {
     $('opponentName').textContent = playersStatsData.opponent.name;
     $('opponentAvatarImg').src    = playersStatsData.opponent.avatar;
     // 🎮 كشف التطابق بين اللاعبين
-    if (playersStatsData.opponent && playersStatsData.opponent.name) {
+    if (!data.restored && playersStatsData.opponent && playersStatsData.opponent.name) {
       showMatchReveal(
         playersStatsData.me.name, playersStatsData.me.avatar,
         playersStatsData.opponent.name, playersStatsData.opponent.avatar
@@ -212,11 +212,49 @@ socket.on('room_joined', (data) => {
     });
   });
 
+  socket.on('bank_practice_restored', d => {
+    if (!solo) return;
+    updateSafe(d.safe);
+    updateRound(d.round);
+    updateTemp({ [mySid]: d.temp });
+    if (Array.isArray(d.used)) d.used.forEach(id => helpsUsedLocal.add(id));
+    iAmActive = d.phase !== 'done';
+    const question = d.question ? {...d.question, remaining:d.remaining} : null;
+    switch (d.phase) {
+      case 'done':
+        hDone = true;
+        $('qText').textContent = 'انتهى وقتك — بانتظار الخصم…';
+        break;
+      case 'question':
+      case 'writing':
+        if(question) presentBankQuestion(question);
+        if(d.phase === 'writing'){
+          hAnswering = true;
+          pauseTurnTimer();
+          $('actionButtons').style.display = 'none';
+          openAnswerBox(d.answerWindow);
+          answerInput.value=d.draft;
+        }
+        break;
+      case 'decision':
+        presentBankDecision(d);
+        break;
+      default:
+        startTurnTimer(d.remaining);
+        $('qText').textContent='استعد للسؤال التالي…';
+    }
+    $('turnText').textContent = `الجولة ${d.round}/4 — استؤنف التدريب`;
+    renderHelpsBar();
+  });
+
   // ===== سؤال جديد =====
-  socket.on('bank_question', (d) => {
+  function presentBankQuestion(d) {
     hQShown=true; hAnswering=false; renderHelpsBar();
     //  لا صعوبة ولا نقاط — الفئة فقط (مثل الأصل)
-    $('qMeta').innerHTML = `<span class="q-cat">${d.category}</span>`;
+    const category=document.createElement('span');
+    category.className='q-cat';
+    category.textContent=d.category;
+    $('qMeta').replaceChildren(category);
     $('qText').textContent = d.text;
     answerBox.style.display = 'none';
     if (typeof d.remaining === 'number') startTurnTimer(d.remaining);
@@ -224,10 +262,11 @@ socket.on('room_joined', (data) => {
     $('answerActionBtn').disabled = false;
     $('answerActionBtn').style.display = '';
     $('bankBtn').style.display = 'none';  //  البنك بين الأسئلة فقط
-  });
+  }
+  socket.on('bank_question', presentBankQuestion);
 
   //  نافذة القرار: "تبنّك أم تغامر؟" (ثانيتان بين الأسئلة)
-  socket.on('bank_decision', (d) => {
+  function presentBankDecision(d) {
     $('qMeta').textContent = 'اضغط بنك لحفظ رصيدك المؤقت. إذا انتظرت، ستغامر به في السؤال التالي.';
     $('qText').textContent = `🏦 معك ${d.temp} — تبنّك أم تغامر؟`;
     $('actionButtons').style.display = 'flex';
@@ -236,7 +275,8 @@ socket.on('room_joined', (data) => {
     $('bankBtn').classList.add('pulse');
     if (typeof d.remaining === 'number') startTurnTimer(d.remaining);
     setTimeout(() => $('bankBtn').classList.remove('pulse'), 2000);
-  });
+  }
+  socket.on('bank_decision', presentBankDecision);
   socket.on('bank_denied', (d) => showToast('⚠️ ' + (d.msg || '')));
 
   // ===== ضغط إجابة → نافذة كتابة =====
@@ -379,6 +419,7 @@ socket.on('room_joined', (data) => {
     socket.emit('bank_submit_answer', { roomCode, answer: ans });
   }
   $('submitAnswerBtn').addEventListener('click', submitAnswer);
+  if(solo)answerInput.addEventListener('input',()=>socket.emit('bank_practice_draft',{value:answerInput.value}));
   answerInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitAnswer(); });
 
   $('surrenderBtn').addEventListener('click', () => { $('surrenderModal').style.display = 'flex'; });

@@ -11,8 +11,18 @@
         { id: 'expert',   label: 'خبير',   desc: 'نادراً ما يخطئ — تحدٍّ حقيقي',      icon: '👑' },
     ];
 
-    function launch(gameMode, difficulty, forceOffline=false) {
+    async function launch(gameMode, difficulty, forceOffline=false) {
         const offline = forceOffline || !navigator.onLine || window.PRPracticeLobby;
+        if (gameMode === 'bank' && window.PlayRushPracticeSlot) {
+            const slots = window.PlayRushPracticeSlot;
+            const key = slots.keyFor(gameMode, difficulty);
+            try {
+                const saved = JSON.parse(await slots.hydrate(key) || 'null');
+                if (saved?.phase === 'bank' && !window.confirm('تريد استئناف المباراة المحفوظة؟ اختر إلغاء لبدء مباراة جديدة.')) {
+                    await slots.write(key, null);
+                }
+            } catch { /* التلف أو منع التخزين لا يمنع بدء التدريب. */ }
+        }
         if (offline && ['huroof','career','whoami','knowledge'].includes(gameMode)) {
             const key='pr.match.local.2.'+gameMode+'.'+difficulty;
             const legacyKey='pr.practice.v1.'+gameMode;
