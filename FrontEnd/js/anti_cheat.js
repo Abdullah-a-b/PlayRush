@@ -67,7 +67,7 @@
         const page = new URLSearchParams(window.location.search);
         const game = /\/games\/(huroof|bank|career|knowledge|whoami)(?:\.html)?$/.exec(window.location.pathname)?.[1];
         if (page.get('solo') === '1' || page.get('offline') === '1' || page.get('practice') === '1'
-            || !game || !window.addEventListener) return;
+            || !window.addEventListener) return;
 
         const lastReport = new Map();
         function sendShortcutSignal(kind, currentToken) {
@@ -85,19 +85,49 @@
             }).catch(() => {}); // الإبلاغ لا يوقف المباراة عند فشل الشبكة.
         }
 
+        function showShortcutNotice(kind, blocked) {
+            const label = kind === 'save' ? 'حفظ الصفحة'
+                : kind === 'view_source' ? 'عرض مصدر الصفحة' : 'أدوات المطوّر';
+            const message = blocked ? 'تم منع اختصار ' + label + ' في PlayRush.'
+                : 'رُصد اختصار ' + label + '، لكن المتصفح لا يتيح حجبه.';
+            if (typeof window.showToast === 'function') {
+                window.showToast(message);
+                return;
+            }
+            // بعض الصفحات لا تحمّل شريط التنبيهات المشترك.
+            if (!window.document?.body) return;
+            const doc = window.document;
+            let banner = doc.getElementById('pr-fair-play-shortcut');
+            if (!banner) {
+                banner = doc.createElement('div');
+                banner.id = 'pr-fair-play-shortcut';
+                banner.setAttribute('role', 'status');
+                banner.setAttribute('dir', 'rtl');
+                banner.style.cssText = 'position:fixed;bottom:16px;left:50%;transform:translateX(-50%);max-width:min(90vw,32rem);padding:12px 16px;background:#211638;color:#fff;border:1px solid #e6ba55;border-radius:10px;z-index:100000;pointer-events:none;text-align:center';
+                doc.body.appendChild(banner);
+            }
+            banner.textContent = message;
+            clearTimeout(noticeTimer);
+            noticeTimer = setTimeout(() => banner.remove(), 4000);
+        }
+
+        let noticeTimer;
         window.addEventListener('keydown', event => {
-            const currentToken = token();
-            if (!event.isTrusted || event.isComposing || !event.cancelable || navigator.onLine === false
-                || !currentToken) return;
-            try { if (!sessionStorage.getItem('gameRoomCode')) return; } catch (_) { return; }
+            if (!event.isTrusted || event.isComposing || navigator.onLine === false) return;
             const kind = shortcutKind(event);
             if (!kind) return;
-            event.preventDefault();
-            event.stopPropagation();
+            if (event.cancelable) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
             if (event.repeat) return;
-            window.showToast?.(kind === 'save' ? 'حفظ الصفحة غير متاح أثناء المباراة.'
-                : 'اختصار أدوات المطوّر أو عرض المصدر غير متاح أثناء المباراة.');
-            if (kind !== 'save') sendShortcutSignal(kind, currentToken);
+            showShortcutNotice(kind, event.defaultPrevented);
+            // التنبيه يعمل حتى دون تسجيل الدخول، لكن السجل مرتبط بمباراة وحساب فقط.
+            if (!game || kind === 'save') return;
+            const currentToken = token();
+            if (!currentToken) return;
+            try { if (!sessionStorage.getItem('gameRoomCode')) return; } catch (_) { return; }
+            sendShortcutSignal(kind, currentToken);
         }, {capture:true});
     }
 

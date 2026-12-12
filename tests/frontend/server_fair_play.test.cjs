@@ -51,9 +51,9 @@ test('confirmed current-account ban is displayed, stale account response is igno
     assert.equal(stale.sessionStorage.getItem('token'),'new-session');
 });
 
-function shortcutFixture({search='?x=1', pathname='/games/huroof.html', online=true, room='QATEST'}={}) {
+function shortcutFixture({search='?x=1', pathname='/games/huroof.html', online=true, room='QATEST', authenticated=true}={}) {
     const handlers = new Map(), hints = [], calls = [], bans = [];
-    const localStorage = storage({token:'qa'});
+    const localStorage = storage(authenticated ? {token:'qa'} : {});
     const sessionStorage = storage(room ? {gameRoomCode:room} : {});
     runInNewContext(source, {URLSearchParams, FormData, localStorage, sessionStorage,
         navigator:{onLine:online},
@@ -62,8 +62,10 @@ function shortcutFixture({search='?x=1', pathname='/games/huroof.html', online=t
         fetch:async (url,args)=>{calls.push({url,args}); return {ok:true,json:async()=>({banned:false})};}});
     return {hints, calls, bans, press(overrides) {
         let prevented = 0, stopped = 0;
-        handlers.get('keydown')?.({isTrusted:true,cancelable:true,ctrlKey:false,metaKey:false,
-            altKey:false,shiftKey:false,preventDefault:()=>prevented++,stopPropagation:()=>stopped++, ...overrides});
+        const event={isTrusted:true,cancelable:true,ctrlKey:false,metaKey:false, defaultPrevented:false,
+            altKey:false,shiftKey:false,preventDefault(){prevented++;this.defaultPrevented=true;},
+            stopPropagation:()=>stopped++, ...overrides};
+        handlers.get('keydown')?.(event);
         assert.equal(prevented,stopped);
         return prevented;
     }};
@@ -97,11 +99,25 @@ test('ordinary accessibility and editing shortcuts, non-play pages, offline and 
     for (const key of [
         {code:'KeyC',ctrlKey:true}, {code:'KeyV',ctrlKey:true}, {code:'KeyJ',metaKey:true},
         {key:'Enter'}, {key:'Tab'}, {key:'+' ,ctrlKey:true}, {key:'F12',isTrusted:false},
-        {key:'F12',cancelable:false}, {key:'F12',isComposing:true},
+        {key:'F12',isComposing:true},
     ]) assert.equal(q.press(key),0);
     for (const opts of [
         {search:'?practice=1'}, {search:'?solo=1'}, {search:'?offline=1'},
-        {online:false}, {room:null}, {pathname:'/lobby.html'},
+        {online:false},
     ]) assert.equal(shortcutFixture(opts).press({key:'F12'}),0);
     assert.equal(q.hints.length,0);
+});
+
+
+test('lobby and homepage show visible notices without sending match audit reports', () => {
+    for (const context of [{pathname:'/lobby',room:null},{pathname:'/',room:null,authenticated:false}]) {
+        const q=shortcutFixture(context);
+        const initialCalls=q.calls.length;
+        assert.equal(q.press({key:'F12'}),1);
+        assert.match(q.hints[0], /تم منع/);
+        assert.equal(q.press({code:'KeyU',ctrlKey:true,cancelable:false}),0);
+        assert.match(q.hints[1], /لا يتيح حجبه/);
+        assert.equal(q.calls.length,initialCalls);
+        assert.deepEqual(q.bans,[]);
+    }
 });
