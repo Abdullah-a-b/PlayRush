@@ -58,8 +58,8 @@
         if (mac && ['i', 'j', 'c', 'u'].includes(key))
             return key === 'u' ? 'view_source' : 'developer';
         if (ctrl && !event.shiftKey && key === 'u') return 'view_source';
-        if (!event.altKey && !event.shiftKey && (event.ctrlKey !== event.metaKey) && key === 's')
-            return 'save';
+        if (!event.altKey && !event.shiftKey && (event.ctrlKey !== event.metaKey))
+            return key === 's' ? 'save' : key === 'o' ? 'open' : key === 'p' ? 'print' : null;
         return null;
     }
 
@@ -86,8 +86,8 @@
         }
 
         function showShortcutNotice(kind, blocked) {
-            const label = kind === 'save' ? 'حفظ الصفحة'
-                : kind === 'view_source' ? 'عرض مصدر الصفحة' : 'أدوات المطوّر';
+            const label = {save:'حفظ الصفحة', open:'فتح ملف', print:'طباعة الصفحة',
+                view_source:'عرض مصدر الصفحة', developer:'أدوات المطوّر'}[kind];
             const message = blocked ? 'تم منع اختصار ' + label + ' في PlayRush.'
                 : 'رُصد اختصار ' + label + '، لكن المتصفح لا يتيح حجبه.';
             if (typeof window.showToast === 'function') {
@@ -123,7 +123,7 @@
             if (event.repeat) return;
             showShortcutNotice(kind, event.defaultPrevented);
             // التنبيه يعمل حتى دون تسجيل الدخول، لكن السجل مرتبط بمباراة وحساب فقط.
-            if (!game || kind === 'save') return;
+            if (!game || !['developer', 'view_source'].includes(kind)) return;
             const currentToken = token();
             if (!currentToken) return;
             try { if (!sessionStorage.getItem('gameRoomCode')) return; } catch (_) { return; }

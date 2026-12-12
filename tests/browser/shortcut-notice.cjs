@@ -26,6 +26,10 @@ const source=fs.readFileSync(path.join(__dirname,'../../FrontEnd/js/anti_cheat.j
                 await page.getByRole('status').filter({hasText:'أدوات المطوّر'}).waitFor();
                 await page.keyboard.press('Control+u');
                 await page.getByRole('status').filter({hasText:'عرض مصدر الصفحة'}).waitFor();
+                await page.keyboard.press('Control+o');
+                await page.getByRole('status').filter({hasText:'فتح ملف'}).waitFor();
+                await page.keyboard.press('Control+p');
+                await page.getByRole('status').filter({hasText:'طباعة الصفحة'}).waitFor();
                 assert.equal(new URL(page.url()).pathname,route);
                 console.log('PASS visible fallback warning:',route);
             }

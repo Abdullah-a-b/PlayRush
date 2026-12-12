@@ -121,3 +121,15 @@ test('lobby and homepage show visible notices without sending match audit report
         assert.deepEqual(q.bans,[]);
     }
 });
+
+
+test('open and print shortcuts are blocked and warned but do not report a violation', () => {
+    const q=shortcutFixture();
+    for (const modifier of ['ctrlKey','metaKey']) {
+        for (const code of ['KeyO','KeyP']) assert.equal(q.press({code,[modifier]:true}),1);
+    }
+    assert.match(q.hints[0], /فتح ملف/);
+    assert.match(q.hints[1], /طباعة الصفحة/);
+    assert.equal(q.calls.length,1);
+    assert.deepEqual(q.bans,[]);
+});
