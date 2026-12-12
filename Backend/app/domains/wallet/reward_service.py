@@ -42,6 +42,16 @@ def xp_for_next_level(xp: int) -> dict:
         'total_xp': xp,
     }
 
+def repeat_reward_multiplier(db, low, high, now):
+    """معامل المكافآت للزوج عبر جميع الألعاب، محسوب عند التسوية."""
+    from app.domains.games.models import PairSettlement
+    previous = db.query(PairSettlement).filter(
+        PairSettlement.low_id == low, PairSettlement.high_id == high,
+        PairSettlement.settled_at > now - datetime.timedelta(hours=6),
+    ).count()
+    return (1., 1., .5, .25, 0.)[min(previous, 4)]
+
+
 def save_match_sync(winner_player: dict, loser_player: dict, game_mode: str, extra: dict=None):
     extra = extra or {}
     # مباراة ودية (دعوة صديق): لا تُحتسب إطلاقاً — لا تصنيف، لا مستوى،
@@ -92,15 +102,13 @@ def save_match_sync(winner_player: dict, loser_player: dict, game_mode: str, ext
             lease.status = "settled"
             lease.winner_id = None if extra.get("draw") else ids[0]
         now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-        previous = db.query(PairSettlement).filter(PairSettlement.low_id == low,
-            PairSettlement.high_id == high, PairSettlement.settled_at > now - datetime.timedelta(hours=6)).count()
+        multiplier = repeat_reward_multiplier(db, low, high, now)
         db.add(PairSettlement(match_id=match_id, low_id=low, high_id=high, settled_at=now))
         from app.core.shadow_play import observe
         observe(db, match_id, low, high, now, None if extra.get("draw") else ids[0],
                 extra.get("reason") == "surrender", game_mode,
                 min((p.get("alternatives") for p in (winner_player, loser_player)
                      if isinstance(p.get("alternatives"), int)), default=None))
-        multiplier = (1., 1., .5, .25, 0.)[min(previous, 4)]
         if not multiplier or extra.get("draw"):
             db.commit()
             return

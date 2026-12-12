@@ -471,6 +471,62 @@ else:
         asyncio.run(exercise())
 
     @unittest.skipUnless(os.environ.get("PLAYRUSH_TEST_REDIS"),"dedicated Redis required")
+    def test_cancel_marker_rejects_join_and_reservation_in_redis(self):
+        import asyncio, json, time
+        from unittest.mock import AsyncMock
+        import redis.asyncio as redis
+        from app.domains.games.sockets import matchmaking as mm
+        mode = "amacs-" + uuid.uuid4().hex
+        # Redis is disposable; use negative account IDs to avoid fixture overlap.
+        async def exercise():
+            r = redis.Redis.from_url(os.environ["PLAYRUSH_TEST_REDIS"], decode_responses=True)
+            first = dict(sid=mode+"-a", user_id=-111, time=time.time(), requestId="first")
+            second = dict(sid=mode+"-b", user_id=-112, time=time.time(), requestId="second")
+            a, b = json.dumps(first), json.dumps(second)
+            key = mm._MMQ + mode
+            marker = mm._cancel_key(first["sid"], "first")
+            try:
+                await r.set(marker, "1", ex=30)
+                self.assertEqual(await mm._cluster_join_queue(r, first["sid"], first, mode, a), -1)
+                self.assertEqual(await r.llen(key), 0)
+                await r.delete(marker)
+                for player, raw in ((first, a), (second, b)):
+                    await r.set("pr:conn:" + player["sid"], "test", ex=30)
+                    self.assertEqual(await mm._cluster_join_queue(r, player["sid"], player, mode, raw), 1)
+                await r.set(marker, "1", ex=30)
+                sock = AsyncMock()
+                with patch.object(mm, "ranked_pairs", return_value=[(0, 1)]):
+                    await mm._cluster_try_match(sock, r, mode)
+                sock.emit.assert_not_awaited()
+                self.assertEqual(await r.llen(key), 2)
+                self.assertFalse(await r.exists("pr:mm_active:-111", "pr:mm_active:-112"))
+            finally:
+                await r.delete(key, marker, mm._MMQ_UID+"-111", mm._MMQ_UID+"-112",
+                               mm._MMQ_SID+first["sid"], mm._MMQ_SID+second["sid"],
+                               "pr:conn:"+first["sid"], "pr:conn:"+second["sid"])
+                await r.aclose()
+        asyncio.run(exercise())
+
+    def test_reward_preview_uses_six_hour_window_and_pair_not_game(self):
+        from datetime import datetime, timedelta, timezone
+        from app.domains.games.match_recovery import register
+        from app.domains.games.models import MatchSettlement, PairSettlement
+        from app.infrastructure.database import SessionLocal
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        low, high = sorted(self.ids[:2])
+        with SessionLocal.begin() as db:
+            history = [(uuid.uuid4().hex, now - timedelta(hours=age)) for age in (1, 2, 7)]
+            db.add_all(MatchSettlement(match_id=mid, settled_at=stamp) for mid, stamp in history)
+            db.flush()
+            db.add_all(PairSettlement(match_id=mid, low_id=low, high_id=high, settled_at=stamp)
+                       for mid, stamp in history)
+        entries = [
+            dict(user_id=uid, time=time.time()-6, ip=ip)
+            for uid, ip in zip((low, high), ("192.0.2.1", "192.0.2.2"))
+        ]
+        self.assertEqual(register(dict(code="RWDPCT", players=entries), uuid.uuid4().hex, True), 50)
+
+    @unittest.skipUnless(os.environ.get("PLAYRUSH_TEST_REDIS"),"dedicated Redis required")
     def test_reaction_window_survives_reconnect_and_store_failure(self):
         import asyncio
         import redis.asyncio as redis

@@ -18,7 +18,7 @@ function redirectLobbyLogin() {
 if (!token) redirectLobbyLogin();
 
 // الاتصال بالسوكيت
-const socket = io(API_URL, { transports: ['polling', 'websocket'], upgrade: true, tryAllTransports: true });
+const socket = window.openPlayRushSocket(API_URL);
 window.watchPracticeLobbySocket?.(socket);
 
 // ============================================================
@@ -663,8 +663,28 @@ window.addEventListener('DOMContentLoaded', async () => {
     const nextActions = document.getElementById('mmNextActions');
     let searching = false;
     let searchRequestId;
+    let cancelTimer = null;
+    let cancelling = false;
+    let enteringMatch = false;
+
+    function clearCancelTimer() {
+        clearTimeout(cancelTimer);
+        cancelTimer = null;
+        cancelling = false;
+        cancelMatchmakingBtn.disabled = false;
+    }
+
+    function closeMatchmaking() {
+        clearCancelTimer();
+        stopSearchClock();
+        searching = false;
+        nextActions.hidden = true;
+        matchmakingScreen.style.display = 'none';
+        document.body.classList.remove('mm-active');
+        lobbyMainContent.style.display = 'block';
+    }
     function showExpired() {
-        if (!searching) return;
+        if (!searching || cancelling) return;
         // قد يتأخر/يفشل حدث انتهاء البحث من السيرفر؛ لا نترك اللاعب عالقاً.
         // الإلغاء مرتبط بمعرّف هذا الطلب فقط، فلا يؤثر على إعادة البحث التالية.
         socket.emit('cancel_quick_play', {requestId: searchRequestId});
@@ -703,7 +723,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         if (searching) searchTimer = setInterval(render, 250);
     }
     socket.on('quick_play_started', data => {
-        if (searching && (!data.requestId || data.requestId === searchRequestId)) startSearchClock(Math.max(0, (data.expires_at - data.server_time) * 1000));
+        if (searching && !cancelling && (!data.requestId || data.requestId === searchRequestId)) startSearchClock(Math.max(0, (data.expires_at - data.server_time) * 1000));
     });
     const mmStart = document.getElementById('mmStart');
     quickPlayBtn?.addEventListener('click', () => {
@@ -722,7 +742,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     });
     mmStart.onclick = beginSearch;
     function beginSearch() {
-        if (searching) return;
+        if (searching || enteringMatch) return;
         mmStart.hidden = true;
         searching = true;
         // على شبكة LAN عبر HTTP قد لا تتوفر randomUUID، لكن getRandomValues تعمل.
@@ -751,20 +771,37 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
 
     cancelMatchmakingBtn?.addEventListener('click', () => {
+        if (cancelling || enteringMatch) return;
+        if (!searching) return closeMatchmaking();
+        cancelling = true;
         stopSearchClock();
-        if (searching) socket.emit('cancel_quick_play', {requestId: searchRequestId});
-        searching = false;
-        nextActions.hidden = true;
-        matchmakingScreen.style.display = 'none';
-        document.body.classList.remove('mm-active');
-        lobbyMainContent.style.display  = 'block';
+        mmStatusTitle.textContent = 'جارٍ إلغاء البحث...';
+        mmStatusDesc.textContent = 'ننتظر تأكيد السيرفر.';
+        cancelMatchmakingBtn.disabled = true;
+        socket.emit('cancel_quick_play', {requestId: searchRequestId});
+        // لا نعلن أن الإلغاء تم إذا لم يؤكده السيرفر؛ قد يكون الحجز سبق الإلغاء.
+        cancelTimer = setTimeout(() => {
+            clearCancelTimer();
+            mmStatusDesc.textContent = 'لم يتأكد الإلغاء. يمكنك إعادة طلب الإلغاء.';
+        }, 4500);
+    });
+    socket.on('quick_play_cancelled', (data) => {
+        if (!cancelling && !searching) return;
+        if (!data?.requestId || data.requestId !== searchRequestId) return;
+        searchRequestId = undefined;
+        closeMatchmaking();
     });
 
     // 🆕 معالج الخطأ — يطلع للاعب بدل ما يبقى عالق في "جاري البحث"
     socket.on('quick_play_error', (data) => {
         if (!searching) return;
         if (data?.requestId && data.requestId !== searchRequestId) return;
+        if (cancelling && (data?.code === 'expired' || data?.msg?.startsWith('انتهى البحث'))) {
+            searchRequestId = undefined;
+            return closeMatchmaking();
+        }
         if (data?.code === 'expired' || data?.msg?.startsWith('انتهى البحث')) return showExpired();
+        clearCancelTimer();
         searching = false;
         stopSearchClock();
         const msg = (data && data.msg) ? data.msg : 'تعذّر البحث عن مباراة';
@@ -794,7 +831,10 @@ window.addEventListener('DOMContentLoaded', async () => {
         return `assets/avatars/${name.includes('.') ? name : name + '.svg'}`;
     }
     socket.on('match_found', (data) => {
-        if (data.requestId && data.requestId !== searchRequestId) return;
+        if (enteringMatch || (data.requestId && data.requestId !== searchRequestId)) return;
+        enteringMatch = true;
+        searchRequestId = undefined;
+        clearCancelTimer();
         mmStart.hidden = true;
         searching = false;
         nextActions.hidden = true;
@@ -821,7 +861,12 @@ window.addEventListener('DOMContentLoaded', async () => {
             cancelMatchmakingBtn.style.display = 'none';
             mmStatusTitle.textContent = data.friendly ? 'مباراة ودية مع صديق!' : 'تم إيجاد منافس!';
             mmStatusTitle.style.color = '#00ff88';
-            mmStatusDesc.textContent  = 'الاستعداد للمعركة...';
+            const rewardPct = data.rewardPreviewPct;
+            mmStatusDesc.textContent = !data.friendly && [0, 25, 50].includes(rewardPct)
+                ? rewardPct === 0
+                    ? 'بحسب سجلّ المواجهات الآن، لا مكافآت أو تقدم لهذه الجولة.'
+                    : `المكافآت المرتبطة بتكرار المواجهة الآن: ${new Intl.NumberFormat('ar-EG').format(rewardPct)}٪.`
+                : 'الاستعداد للمعركة...';
 
             const players = Array.isArray(data.players)
                 ? data.players

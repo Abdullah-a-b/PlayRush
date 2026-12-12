@@ -59,6 +59,23 @@ async function lobby(browser, protocol, opts) {
     assert.match(await page.locator('#mmStatusTitle').textContent(), /البحث عن منافس/);
     await page.locator('#cancelMatchmakingBtn').evaluate(el=>el.click());
     assert.deepEqual((await snapshot()).filter(([n])=>n==='cancel_quick_play').map(([,d])=>d.requestId),[first,second]);
+    assert.match(await page.locator('#mmStatusTitle').textContent(), /جارٍ إلغاء البحث/);
+    await page.evaluate(requestId=>emitToPage('quick_play_cancelled',{requestId}),first);
+    assert.equal(await page.locator('#matchmakingScreen').isVisible(),true);
+    await page.evaluate(requestId=>emitToPage('quick_play_cancelled',{requestId}),second);
+    assert.equal(await page.locator('#matchmakingScreen').isVisible(),false);
+    await page.evaluate(requestId=>emitToPage('match_found',{requestId,room_code:'STALE1'}),second);
+    assert.equal(await page.locator('#matchmakingScreen').isVisible(),false);
+    await page.locator('#quickPlayBtn').evaluate(el=>el.click());
+    await page.locator('#mmStart').evaluate(el=>el.click());
+    const third=(await snapshot()).filter(([n])=>n==='quick_play_search').at(-1)[1].requestId;
+    await page.locator('#cancelMatchmakingBtn').evaluate(el=>el.click());
+    await page.evaluate(requestId=>emitToPage('match_found',{requestId,room_code:'COMMIT',rewardPreviewPct:0}),third);
+    assert.match(await page.locator('#mmStatusTitle').textContent(), /تم إيجاد منافس/);
+    assert.match(await page.locator('#mmStatusDesc').textContent(), /لا مكافآت أو تقدم/);
+    await page.evaluate(requestId=>emitToPage('quick_play_cancelled',{requestId}),third);
+    assert.equal(await page.locator('#matchmakingScreen').isVisible(),true);
+
   } finally {await context.close();}
 }
 

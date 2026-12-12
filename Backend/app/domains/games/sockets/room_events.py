@@ -11,6 +11,23 @@ from app.sockets.auth_helper import verify_socket_token
 
 def register_room_events(sio):
 
+    async def start_round_for_joined_room(room_code, room, mode):
+        if get_room_state(room_code) is not room or room['state'] != 'playing':
+            return
+        try:
+            if mode == 'career':
+                from app.domains.games.career.events import trigger_career_start as start
+            elif mode == 'knowledge':
+                from app.domains.games.knowledge.events import trigger_knowledge_start as start
+            elif mode == 'bank':
+                from app.domains.games.bank.events import trigger_bank_start as start
+            else:
+                from app.domains.games.whoami.events import trigger_whoami_start as start
+            await start(sio, room_code)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("تعذّر بدء %s في الغرفة %s", mode, room_code)
+
     @sio.on('create_room')
     async def handle_create_room(sid, data):
         token = data.get('token')
@@ -72,9 +89,23 @@ def register_room_events(sio):
             await sio.emit('error_message', 'أنت موجود بالفعل في هذه الغرفة', to=sid)
             return
 
+        membership_confirmed = False
+        confirm_membership = getattr(sio, 'confirm_room_membership', None)
+        if (confirm_membership and waiting_room['state'] in ('starting', 'playing')
+                and any(p.get('user_id') == joining_user_id for p in waiting_room['players'])):
+            # لا نغيّر اتصال اللاعب أو نعلنه جاهزًا قبل تأكيد عضويته.
+            # نشر أمر الانضمام في Redis وحده لا يعني أن الاتصال دخل الغرفة.
+            membership_confirmed = await confirm_membership(sid, room_code)
+            if not membership_confirmed:
+                await sio.emit('match_connection_lost', {'roomCode': room_code, 'retryJoin': True,
+                                                               'msg': 'تعذّر تأكيد دخول الغرفة.'}, to=sid)
+                return
+
         success, msg = join_room(room_code, sid, player_name, avatar, user_id=joining_user_id)
         print(f" [join_room] sid={sid} uid={joining_user_id} name={player_name!r} room={room_code}  success={success} msg={msg!r}")
         if not success:
+            if membership_confirmed:
+                await sio.leave_room(sid, room_code)
             await sio.emit('error_message', msg, to=sid)
             return
 
@@ -152,7 +183,8 @@ def register_room_events(sio):
                         if getattr(gs, 'turn', None) == old: gs.turn = sid
                         if getattr(gs, 'buzzed_player', None) == old: gs.buzzed_player = sid
 
-        await sio.enter_room(sid, room_code)
+        if not membership_confirmed:
+            await sio.enter_room(sid, room_code)
 
         room = get_room_state(room_code)
 
@@ -299,57 +331,11 @@ def register_room_events(sio):
                 from app.domains.games.huroof.events import start_huroof_opening
                 room['opening_draw_pending'] = True
                 sio.start_background_task(start_huroof_opening, room_code)
-            elif game_mode == 'career':
-                # مسيرة لاعب: نُعلم الطرفين أن اللعبة جاهزة، ثم نبدأها
-                # gs_check.stage == 'waiting' يضمن أننا لا نبدأ مرتين
-                if gs_check.stage == 'waiting':
-                    print(f" [career] بدء المباراة | room={room_code} | players={len(room['players'])}")
-                    await sio.emit('career_ready', {'roomCode': room_code}, room=room_code)
-                    try:
-                        from app.domains.games.career.events import trigger_career_start
-                        await trigger_career_start(sio, room_code)
-                        print(f" [career] trigger_career_start اكتمل | room={room_code}")
-                    except Exception as _e:
-                        print(f" [career] خطأ بدء: {_e}")
-                        import traceback; traceback.print_exc()
-                else:
-                    print(f" [career] تجاهل trigger مكرر | room={room_code} | stage={gs_check.stage}")
-
-            elif game_mode == 'knowledge':
-                # ماذا تعرف: نُعلم الطرفين ثم نبدأ أول سؤال
-                gs_check = room.get('game_state')
-                if gs_check and getattr(gs_check, 'stage', '') == 'waiting':
-                    await sio.emit('knowledge_ready', {'roomCode': room_code}, room=room_code)
-                    try:
-                        from app.domains.games.knowledge.events import trigger_knowledge_start
-                        await trigger_knowledge_start(sio, room_code)
-                    except Exception as _e:
-                        print(f" [knowledge] خطأ بدء: {_e}")
-                        import traceback; traceback.print_exc()
-
-            elif game_mode == 'bank':
-                # البنك: نُعلم الطرفين ثم نبدأ أول دور
-                if gs_check.stage == 'waiting':
-                    print(f" [bank] بدء المباراة | room={room_code}")
-                    await sio.emit('bank_ready', {'roomCode': room_code}, room=room_code)
-                    try:
-                        from app.domains.games.bank.events import trigger_bank_start
-                        await trigger_bank_start(sio, room_code)
-                    except Exception as _e:
-                        print(f" [bank] خطأ بدء: {_e}")
-                        import traceback; traceback.print_exc()
-
-            elif game_mode == 'whoami':
-                # من أنا: نُعلم الطرفين ثم نبدأ أول شخصية
-                gs_check = room.get('game_state')
-                if gs_check and getattr(gs_check, 'stage', '') == 'waiting':
-                    await sio.emit('whoami_ready', {'roomCode': room_code}, room=room_code)
-                    try:
-                        from app.domains.games.whoami.events import trigger_whoami_start
-                        await trigger_whoami_start(sio, room_code)
-                    except Exception as _e:
-                        print(f" [whoami] خطأ بدء: {_e}")
-                        import traceback; traceback.print_exc()
+            elif game_mode in ('career', 'knowledge', 'bank', 'whoami') and gs_check.stage == 'waiting':
+                # مستمع الغرف ينتظر هذا المعالج. نشغّل العد واختيار السؤال
+                # منفصلين حتى لا تتعطل باقي الغرف.
+                await sio.emit(f'{game_mode}_ready', {'roomCode': room_code}, room=room_code)
+                sio.start_background_task(start_round_for_joined_room, room_code, room, game_mode)
 
         if msg in ["reconnected", "reconnected_ready"]:
             if returned_during_grace:

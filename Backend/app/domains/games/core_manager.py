@@ -63,15 +63,22 @@ def _allow_same_ip() -> bool:
     return is_dev_mode()
 
 
-def add_to_queue(sid, name, avatar, game_mode, token=None, user_id=None, ip=None, request_id=None):
+def queue_admission_error(game_mode, user_id):
     # رفض أوضاع اللعب غير المعروفة قبل الدخول للطابور
     valid = _get_valid_modes()
     if not game_mode or game_mode not in valid:
-        return False, f"وضع لعب غير مدعوم: {game_mode!r} (المتاح: {', '.join(sorted(valid))})"
+        return f"وضع لعب غير مدعوم: {game_mode!r} (المتاح: {', '.join(sorted(valid))})"
 
     if any(room.get('state') in ('starting','playing') and any(player.get('user_id') == user_id
                for player in room.get('players',[])) for room in rooms.values()) and user_id:
-        return False, 'لديك مباراة جارية'
+        return 'لديك مباراة جارية'
+    return None
+
+
+def add_to_queue(sid, name, avatar, game_mode, token=None, user_id=None, ip=None, request_id=None):
+    error = queue_admission_error(game_mode, user_id)
+    if error:
+        return False, error
     if game_mode not in matchmaking_queue:
         matchmaking_queue[game_mode] = []
     from app.sockets.state import connected_players
@@ -308,7 +315,8 @@ async def persist_reservation(room, matched):
     from uuid import uuid4
     from app.domains.games.match_recovery import register
     mid = uuid4().hex
-    await asyncio.to_thread(register, {"code": room["code"], "players": matched}, mid, True)
+    room["reward_preview_pct"] = await asyncio.to_thread(
+        register, {"code": room["code"], "players": matched}, mid, True)
     # لا تظهر الغرفة في اللوبي أو في مسار الاستعادة قبل التزام قاعدة البيانات.
     room["settlement_id"] = mid
     rooms[room["code"]] = room

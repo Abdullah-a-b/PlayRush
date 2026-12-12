@@ -487,69 +487,32 @@ def resend_otp(repo: UserRepository, background_tasks: BackgroundTasks, email: s
 
 
 def self_ban(repo: UserRepository, token: str | None) -> dict:
-    """حظر اللاعب الذي تجاوز محاولات فتح أدوات المطور.
-
-    لا نستخدم get_current_user هنا لأنها ترفض المحظور بـ 403،
-    والمطلوب فقط فك التوكن وتحديد المستخدم لحظره إن لم يكن محظوراً.
-    """
+    """Keep the legacy endpoint compatible without trusting client sanctions."""
     if not token:
         raise HTTPException(status_code=401, detail="التوكن مفقود")
-
-    user_email = _decode_token_email(token)
-    if user_email is None:
+    if _decode_token_email(token) is None:
         raise HTTPException(status_code=401, detail="التوكن غير صالح")
-
     user = get_user_from_token(repo.db, token)
     if not user:
         raise HTTPException(status_code=404, detail="المستخدم غير موجود")
-
-    if not getattr(user, 'is_banned', False):
-        user.is_banned = True
-        repo.commit()
-        print(f"[self-ban] حظر {user.player_name} | السبب: DevTools breach")
-
-    return {"message": "تم تطبيق الحظر", "banned": True}
+    anticheat_logger.info("legacy client sanction ignored user_id=%s", user.id)
+    return {"message": "تم استلام البلاغ", "banned": bool(user.is_banned)}
 
 
 def record_anticheat_report(repo: UserRepository, token: str | None,
                             reason: str, client_ip: str) -> dict:
-    """يستقبل تقارير anti-cheat من الواجهة ويسجلها ويزيد violation_score.
-
-    الواجهة تدير منطق المحاولات الثلاث وترسل self-ban صراحةً عند تجاوزها؛
-    هذا المسار يسجّل للمراقبة فقط مع حدّ احتياطي عالٍ (10) لمنع التلاعب الصريح.
-    """
+    """Record bounded, untrusted telemetry without editing account state."""
     if not token:
         return {"received": False}
-
-    user_email = _decode_token_email(token)
-    if user_email is None:
-        return {"received": False}
-
     user = get_user_from_token(repo.db, token)
     if not user:
         return {"received": False}
 
-    # في وضع التطوير: تسجيل فقط، بلا حظر وبلا زيادة score
-    if is_dev_mode():
-        return {"received": True, "dev_mode": True, "score": getattr(user, 'anticheat_score', 0) or 0}
-
-    anticheat_logger.warning(
-        f"[anticheat-report] user={user.email} ip={client_ip} reason={reason[:200]}"
-    )
-
-    current_score = getattr(user, 'anticheat_score', 0) or 0
-    new_score = current_score + 1
-
-    if hasattr(user, 'anticheat_score'):
-        user.anticheat_score = new_score
-        if new_score >= 10 and not user.is_banned:
-            user.is_banned = True
-            anticheat_logger.error(
-                f"[anticheat] auto-ban user={user.email} بعد 10+ تقارير (حد احتياطي)"
-            )
-        repo.commit()
-
-    return {"received": True, "score": new_score}
+    if not is_dev_mode():
+        label = reason[:200] if isinstance(reason, str) else "unknown"
+        anticheat_logger.info("client fair-play signal user_id=%s ip=%r reason=%r",
+                              user.id, client_ip, label)
+    return {"received": True, "score": getattr(user, "anticheat_score", 0) or 0}
 
 
 def check_ban_status(repo: UserRepository, token: str | None) -> dict:

@@ -23,7 +23,7 @@ const token = getToken();
 if (!token && !window.PRPracticeLobby && navigator.onLine) window.location.replace('login.html');
 
 // الاتصال بالسوكيت (يحتاج API_URL من utils.js)
-const socket = io(API_URL, { transports: ['polling', 'websocket'], upgrade: true, tryAllTransports: true, autoConnect: !window.PRPracticeLobby && navigator.onLine });
+const socket = window.openPlayRushSocket(API_URL, { autoConnect: !window.PRPracticeLobby && navigator.onLine });
 window.watchPracticeLobbySocket?.(socket);
 
 // بروفايل الإشعارات في categories: إحصائيات عامة فقط (لا لعبة محددة)

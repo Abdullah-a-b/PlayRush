@@ -12,7 +12,8 @@
      مباشرة. البثّ الناتج يعبر كل الـ workers (AsyncRedisManager من ب-1).
   3. عضوية غرف socket.io يجب أن تُسجَّل على worker *اتصال* اللاعب —
      لذا enter_room/leave_room مُرقّعتان: لو الاتصال يعيش على worker
-     آخر، تُرسل أمر تنفيذ محلي له.
+     آخر، يُرسل أمر تنفيذ محلي له. عند بدء المباريات ننتظر تأكيد
+     العضوية من مستمع مستقل قبل إعلان الجاهزية.
   4. انقطاع لاعب على worker غير المالك  بثّ sid_gone، والمالك
      يشغّل مسار الانقطاع المعتاد (مؤقت 30ث... إلخ).
   5. مفاتيح Redis كلها بـ TTL يجدده نبض دوري — انهيار worker =
@@ -32,6 +33,8 @@ WORKER_ID = os.environ.get("WORKER_ID") or uuid.uuid4().hex[:10]
 
 _CH = 'pr:cluster:'           # قناة كل worker: pr:cluster:{WORKER_ID}
 _CH_BCAST = 'pr:cluster:bcast'
+_CH_MEMBERSHIP = 'pr:membership:'
+_waiting_memberships = {}
 _K_CONN = 'pr:conn:'          # sid  worker المالك للاتصال
 _K_OWNER = 'pr:room_owner:'   # room_code  worker المالك للغرفة
 _K_SIDROOM = 'pr:sid_room:'   # sid  room_code
@@ -136,12 +139,12 @@ async def sid_room(sid):
         return None
 
 
-async def _send(worker_id, payload):
+async def _send(worker_id, payload, channel=_CH):
     r = await _r()
     if r is None:
         return False
     try:
-        subscribers = await r.publish(_CH + worker_id, json.dumps(payload, ensure_ascii=False))
+        subscribers = await r.publish(channel + worker_id, json.dumps(payload, ensure_ascii=False))
         return subscribers > 0
     except Exception as e:
         print(f" [cluster] إرسال فشل: {e}")
@@ -199,7 +202,11 @@ def patch(sio):
                     ok = await _send(owner, {'t': 'ev', 'e': event, 'event_id': uuid.uuid4().hex,
                                              'sid': sid, 'd': data})
                     if not ok:
-                        await sio.emit('match_connection_lost', {'msg':'تعذر الوصول إلى خادم المباراة. حاول إعادة الاتصال.'}, to=sid)
+                        if event == 'join_room' and room_code:
+                            await sio.emit('match_connection_lost', {'roomCode': room_code, 'retryJoin': True,
+                                                               'msg': 'تعذّر تأكيد دخول الغرفة.'}, to=sid)
+                        else:
+                            await sio.emit('match_connection_lost', {'msg':'تعذر الوصول إلى خادم المباراة. حاول إعادة الاتصال.'}, to=sid)
                     return
                 if room_code and event.startswith(_FWD_PREFIXES):
                     from app.domains.games.core_manager import rooms
@@ -223,6 +230,29 @@ def patch(sio):
                 if await _send(w, {'t': 'enter', 'sid': sid, 'room': room}):
                     return
         return await _orig_enter(sid, room, namespace)
+
+    async def confirm_room_membership(sid, room, namespace="/"):
+        """نتأكد أن اتصال المباراة عضو في الغرفة وقادر على استلام البثّ."""
+        if sio.manager.is_connected(sid, namespace):
+            await _enter(sid, room, namespace)
+            return True
+        worker = await conn_worker(sid)
+        if not worker or worker == WORKER_ID:
+            return False
+        request = uuid.uuid4().hex
+        result = asyncio.get_running_loop().create_future()
+        _waiting_memberships[request] = result
+        try:
+            async with asyncio.timeout(3):
+                if not await _send(worker, {"t": "enter", "id": request, "origin": WORKER_ID,
+                                             "sid": sid, "room": room, "ns": namespace},
+                                   channel=_CH_MEMBERSHIP):
+                    return False
+                return await result
+        except TimeoutError:
+            return False
+        finally:
+            _waiting_memberships.pop(request, None)
 
     async def _leave(sid, room, namespace=None):
         r = await _r()
@@ -256,6 +286,7 @@ def patch(sio):
     sio.emit = emit
     sio._trigger_event = _trigger
     sio.enter_room = _enter
+    sio.confirm_room_membership = confirm_room_membership
     sio.leave_room = _leave
     print(f" [cluster] worker {WORKER_ID} — تحويل أحداث الغرف مفعّل")
 
@@ -319,6 +350,35 @@ async def cluster_subscriber_loop(sio):
                       f"إعادة محاولة هادئة كل 10ث حتى يعود")
                 announced_down = now
             await asyncio.sleep(10)
+
+
+async def cluster_membership_loop(sio):
+    """قناة عضوية مستقلة حتى لا يتوقف عاملان ينتظر كلٌ منهما الآخر."""
+    if not redis_enabled():
+        return
+    r = get_redis()
+    async with r.pubsub() as subscriber:
+        await subscriber.subscribe(_CH_MEMBERSHIP + WORKER_ID)
+        async for msg in subscriber.listen():
+            if msg.get("type") != "message":
+                continue
+            p = json.loads(msg["data"])
+            if p.get("t") == "ack":
+                future = _waiting_memberships.get(p["id"])
+                if future is not None and not future.done():
+                    future.set_result(p["ok"] is True)
+            elif p.get("t") == "enter":
+                ok = False
+                if sio.manager.is_connected(p["sid"], p["ns"]):
+                    try:
+                        await _orig_enter(p["sid"], p["room"], p["ns"])
+                        await r.set(_K_SIDROOM + p["sid"], p["room"], ex=_TTL)
+                        ok = True
+                    except (KeyError, ValueError):
+                        # انقطع الاتصال أثناء تسجيل العضوية.
+                        pass
+                await _send(p["origin"], {"t": "ack", "id": p["id"], "ok": ok},
+                            channel=_CH_MEMBERSHIP)
 
 
 async def cluster_heartbeat_loop(*_):

@@ -5,7 +5,7 @@
 
   const params = new URLSearchParams(location.search);
   const solo = params.get("solo") === "1";
-  const socket = io(API_URL, { autoConnect: !solo, forceNew: solo, transports: ['polling', 'websocket'], upgrade: true, tryAllTransports: true });
+  const socket = window.openPlayRushSocket(API_URL, { autoConnect: !solo, forceNew: solo });
   if (!solo) window.watchNetworkLoss(()=>false,socket);
   if (solo) attachBankPractice(socket, params.get('difficulty'));
   if (!solo && typeof attachSessionExpiryHandler === 'function') attachSessionExpiryHandler(socket);

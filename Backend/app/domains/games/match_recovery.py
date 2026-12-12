@@ -58,9 +58,12 @@ def register(room, mid, reserved=False):
                        .on_conflict_do_nothing(index_elements=['user_id']))
             if db.get(ActiveMatchMember, uid).match_id != mid:
                 raise RuntimeError("account already matched")
-        if not reserved:
-            row.status = "active"
-            row.heartbeat = func.timezone("UTC", func.now())
+        if reserved:
+            from app.domains.wallet.reward_service import repeat_reward_multiplier
+            now_utc = db.query(func.timezone("UTC", func.clock_timestamp())).scalar()
+            return int(100 * repeat_reward_multiplier(db, *uids, now_utc))
+        row.status = "active"
+        row.heartbeat = func.timezone("UTC", func.now())
 
 
 def _refund_help_debit(db, debit):

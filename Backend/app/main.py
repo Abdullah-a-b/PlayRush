@@ -157,6 +157,7 @@ async def lifespan(app: FastAPI):
             _make_supervised_task(_presence_heartbeat,         "presence_heartbeat", restart_delay=30),
             # المرحلة ب-2: مستمع العنقود (أحداث محوَّلة/عضوية/انقطاعات) + نبضه
             _make_supervised_task(lambda: _cluster.cluster_subscriber_loop(sio), "cluster_sub", restart_delay=5),
+            _make_supervised_task(lambda: _cluster.cluster_membership_loop(sio), "cluster_membership", restart_delay=5),
             _make_supervised_task(_cluster.cluster_heartbeat_loop,               "cluster_hb",  restart_delay=30),
         ]
     tasks += [

@@ -16,7 +16,7 @@ class User(Base):
     verification_code_expires_at = Column(DateTime, nullable=True)  # ينتهي بعد 15 دقيقة (يمنع OTP أبدي)
     is_verified = Column(Boolean, default=False, index=True)  # index لـ cleanup cron
     is_banned = Column(Boolean, default=False, index=True)  # للحظر — index لفلترة الحسابات النشطة
-    anticheat_score = Column(Integer, default=0)  # يتراكم مع كل تقرير، 5+ = ban تلقائي
+    anticheat_score = Column(Integer, default=0)  # آخر درجة للنظام القديم، تُحفظ للعرض فقط
     session_token = Column(String, nullable=True)
     welcome_email_sent = Column(Boolean, default=False)
     auth_provider = Column(String, default="local")

@@ -3,7 +3,7 @@
   'use strict';
   window.CURRENT_GAME = 'career';
 
-  const socket = io(API_URL, { transports: ['polling', 'websocket'], upgrade: true, tryAllTransports: true });
+  const socket = window.openPlayRushSocket(API_URL);
   window.attachPracticeRecovery(socket, 'career');
   socket.on('practice_ready', done => {
     _readyShown = true;

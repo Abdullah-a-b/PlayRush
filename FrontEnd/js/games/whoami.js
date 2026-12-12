@@ -3,7 +3,7 @@
   'use strict';
   window.CURRENT_GAME = 'whoami';
 
-  const socket = io(API_URL, { transports: ['polling', 'websocket'], upgrade: true, tryAllTransports: true });
+  const socket = window.openPlayRushSocket(API_URL);
   window.attachPracticeRecovery(socket, 'whoami');
   socket.on('practice_ready', done => {
     _readyShown = true;

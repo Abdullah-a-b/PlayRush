@@ -59,3 +59,42 @@ window.watchNetworkLoss = function (onLoss, socket) {
     // Call after the page finishes loading if the backend must be checked on entry.
     return suspect;
 };
+
+window.openPlayRushSocket = function (url, options = {}) {
+    const socket = io(url, {
+        transports: ['polling', 'websocket'], upgrade: true, tryAllTransports: true, ...options,
+    });
+    // لا يكفي أن يبقى المقبس متصلًا إذا لم يؤكّد العامل عضوية الغرفة.
+    // نعيد نفس طلب الانضمام فقط، دون إنشاء غرفة أو إعادة دخول الطابور.
+    let join, retry=null, attempts=0, retrying=false;
+    function clearJoin() {
+        clearTimeout(retry); retry=null;
+        join=null; attempts=0;
+    }
+    socket.onAnyOutgoing?.((event, data) => {
+        if(event!=='join_room' || !data?.room_code || !data?.token || retrying)return;
+        clearJoin();
+        join={...data};
+    });
+    socket.on('match_connection_lost', data => {
+        if(data?.retryJoin!==true || !join || join.room_code!==data?.roomCode || retry!==null || !socket.connected)return;
+        if(attempts>=2){
+            clearJoin();
+            window.showToast?.('تعذر الانضمام للمباراة. جرّب إعادة الاتصال.');
+            return;
+        }
+        const expected=join;
+        retry=setTimeout(()=>{
+            retry=null;
+            if(join!==expected || !socket.connected)return;
+            attempts++;
+            retrying=true;
+            try { socket.emit('join_room', expected); }
+            finally { retrying=false; }
+        },attempts===0?650:1600);
+    });
+    socket.on('room_joined',clearJoin);
+    socket.on('match_unavailable',clearJoin);
+    socket.on('disconnect',clearJoin);
+    return socket;
+};

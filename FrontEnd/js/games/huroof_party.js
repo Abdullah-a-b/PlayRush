@@ -7,7 +7,7 @@
 // ============================================================
 //  الاتصال بالسوكيت
 // ============================================================
-const socket = io(API_URL, { transports: ['polling', 'websocket'], upgrade: true, tryAllTransports: true });
+const socket = window.openPlayRushSocket(API_URL);
 
 // ============================================================
 //  الحروف العربية

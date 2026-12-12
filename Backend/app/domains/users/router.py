@@ -265,10 +265,7 @@ async def self_ban(
     request: Request,
     repo: UserRepository = Depends(get_user_repo),
 ):
-    """يحظر اللاعب الذي تجاوز محاولات فتح أدوات المطور.
-
-    يُستدعى من الواجهة (anti_cheat.js) عند بلوغ الحد الأقصى للمحاولات.
-    """
+    """Compatibility endpoint for older clients; never imposes a sanction."""
     token = await _token_from_request(request)
     return service.self_ban(repo, token)
 

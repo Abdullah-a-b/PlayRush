@@ -534,39 +534,11 @@ def register_lobby_events(sio):
         # delta بدل بث القائمة الكاملة
         await presence_delta(sio, sid, 'update')
 
-    # ==========================================
-    # Anti-Cheat: حظر فوري عبر السوكيت
-    # ==========================================
-    @sio.on('severe_security_breach')
-    async def handle_security_breach(sid, data):
-        from app.infrastructure.database import SessionLocal
-        from app.domains.users.models import User
-
-        # نتحقق من التوكن بدل الاسم — يمنع حظر لاعب آخر بمعرفة اسمه فقط
-        token = connected_players.get(sid, {}).get('token')
-        if not token:
-            return
-
-        user, db = verify_socket_token(token)
-        if not user:
-            return
-
-        reason = (data or {}).get('reason', 'unknown')
-        print(f" [security] breach by {user.player_name} | sid={sid} | reason={reason}")
-
-        try:
-            if not getattr(user, 'is_banned', False):
-                user.is_banned = True
-                db.commit()
-                print(f" [security] تم حظر {user.player_name} في قاعدة البيانات")
-        finally:
-            db.close()
-
-        try:
-            await sio.emit('force_logout', {'message': 'تم حظر حسابك نهائياً.'}, to=sid)
-            await sio.disconnect(sid)
-        except Exception:
-            pass
+    @sio.on("severe_security_breach")
+    async def handle_security_breach(sid, data=None):
+        # توافق مع التطبيقات القديمة. بلاغ العميل لا يغيّر العقوبة
+        # ولا يقطع الاتصال؛ تقارير REST تُسجّل للمراجعة فقط.
+        return {"received": True}
 
     # ==========================================
     # أحداث الإشعارات (صندوق الإشعارات في اللوبي/Categories)
